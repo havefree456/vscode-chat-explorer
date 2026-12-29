@@ -11,6 +11,7 @@ const { Scanner } = require('./scan');
 const { loadLive } = require('./live');
 const { readTranscript } = require('./transcript');
 const { makeRewriter, copyTree } = require('./transfer');
+const { pack, archiveName } = require('./pack');
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -211,12 +212,31 @@ class ClaudeProvider {
     return this.trashBin.purge(entry);
   }
 
-  async cleanupDays() {
+  archiveName() {
+    return archiveName();
+  }
+
+  /** 把根目錄底下所有對話打包成一個檔案，回傳 { conversations, folders, size }。 */
+  pack(forms, dest, options) {
+    return pack(this, forms, dest, options);
+  }
+
+  restoreHelp(file) {
+    return `1. 把 ${file} 和 claude_chat_migrate.py 複製到另一台機器的工作目錄。\n2. 在那個工作目錄執行：\nsh claude_chat_migrate.py unpack ${file}\n\n兩邊的工作目錄路徑不同也沒關係，工具會自動轉換。`;
+  }
+
+  /** settings.json 中的 cleanupPeriodDays；沒有設定時為 null。 */
+  async cleanupSetting() {
     try {
       const v = JSON.parse(await fsp.readFile(path.join(this.dir, 'settings.json'), 'utf8')).cleanupPeriodDays;
-      if (typeof v === 'number') return v;
-    } catch { /* 沒有設定檔 */ }
-    return 30;
+      return typeof v === 'number' ? v : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async cleanupDays() {
+    return (await this.cleanupSetting()) ?? 30;
   }
 }
 

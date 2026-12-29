@@ -4,7 +4,7 @@ const vscode = require('vscode');
 const os = require('os');
 const path = require('path');
 const { isDir, realPath, relUnder, samePath } = require('./fsx');
-const { keyOf, walkFolders, relativeTime } = require('./model');
+const { keyOf, walkFolders, relativeTime, fileSize } = require('./model');
 const { createProviders } = require('./providers');
 const { ChatTree, TrashTree } = require('./tree');
 const { Preview } = require('./preview');
@@ -75,6 +75,7 @@ class App {
     on('selectRoot', () => this.selectRoot());
     on('refresh', () => this.refresh());
     on('find', () => this.find());
+    on('pack', () => this.pack());
     on('showAllFolders', () => this.setAllFolders(true));
     on('showChatFolders', () => this.setAllFolders(false));
     single('open', (c) => this.preview.show(c, this.provider(c)));
@@ -151,7 +152,7 @@ class App {
     await this.refreshTrash();
     const root = this.root;
     if (!root) return this.tree.clear();
-    const forms = [...new Set([path.resolve(root), await realPath(root)])];
+    const forms = await this.rootForms();
     const available = [];
     for (const p of this.providers.values()) if (await p.available()) available.push(p);
     const convs = (await Promise.all(available.map((p) => p.scan(forms)))).flat();
@@ -161,6 +162,11 @@ class App {
     this.view.message = !available.length
       ? `找不到對話資料夾：${[...this.providers.values()].map((p) => p.projects).join('、')}。如果 Claude Code 使用其他設定目錄，請在設定 chatExplorer.claude.configDir 中指定。`
       : convs.length ? undefined : '這個根目錄底下沒有對話。';
+  }
+
+  /** 根目錄的不同寫法：使用者選的路徑，以及解析符號連結後的路徑。 */
+  async rootForms() {
+    return [...new Set([path.resolve(this.root), await realPath(this.root)])];
   }
 
   async refreshTrash() {
@@ -393,13 +399,59 @@ class App {
   async newChat(folder) {
     if (!folder) return;
     if (!(await isDir(folder.path))) throw new Error(`資料夾已不存在：${folder.path}`);
-    let [p] = this.providers.values();
-    if (this.providers.size > 1) {
-      const pick = await vscode.window.showQuickPick([...this.providers.values()].map((x) => ({ label: x.label, provider: x })), { title: '使用哪個工具開新對話？' });
-      if (!pick) return;
-      p = pick.provider;
+    const p = await this.pickProvider([...this.providers.values()], '使用哪個工具開新對話？');
+    if (p) this.terminal(folder.name, folder.path, p.newCommand());
+  }
+
+  /** 只有一個供應者時直接使用，不必詢問。 */
+  async pickProvider(list, title) {
+    if (list.length < 2) return list[0];
+    const pick = await vscode.window.showQuickPick(list.map((provider) => ({ label: provider.label, provider })), { title });
+    return pick && pick.provider;
+  }
+
+  /** 把根目錄底下所有對話打包成一個檔案。 */
+  async pack() {
+    if (!this.root) return;
+    await this.refresh();
+    const convs = [...this.tree.index.values()].map((n) => n.conv);
+    if (!convs.length) throw new Error('這個根目錄底下沒有對話可以打包。');
+    const p = await this.pickProvider([...this.providers.values()].filter((x) => convs.some((c) => c.provider === x.id)), '要打包哪個工具的對話？');
+    if (!p) return;
+    const dir = (await isDir(this.root)) ? this.root : os.homedir();
+    const uri = await vscode.window.showSaveDialog({
+      title: '打包所有對話', saveLabel: '打包', defaultUri: vscode.Uri.file(path.join(dir, p.archiveName())), filters: { 打包檔: ['gz'] },
+    });
+    if (!uri) return;
+    const mine = convs.filter((c) => c.provider === p.id);
+    const forms = await this.rootForms();
+    const abort = new AbortController();
+    let result;
+    try {
+      result = await vscode.window.withProgress({
+        location: vscode.ProgressLocation.Notification, cancellable: true, title: `正在打包${describe(mine)}`,
+      }, (progress, token) => {
+        token.onCancellationRequested(() => abort.abort());
+        let shown = 0;
+        return p.pack(forms, uri.fsPath, {
+          signal: abort.signal,
+          onProgress: (ratio) => {
+            const percent = Math.floor(ratio * 100);
+            if (percent > shown) { progress.report({ increment: percent - shown, message: `${percent}%` }); shown = percent; }
+          },
+        });
+      });
+    } catch (e) {
+      if (abort.signal.aborted) return;
+      throw new Error(`打包失敗：${e.message}`);
     }
-    this.terminal(folder.name, folder.path, p.newCommand());
+    const live = mine.filter((c) => c.state === 'live').length;
+    const how = '還原方式';
+    vscode.window.showInformationMessage(
+      `已打包 ${result.conversations} 個對話（${fileSize(result.size)}）到 ${uri.fsPath}。${live ? `其中 ${live} 個正在使用，只包含到目前為止的內容。` : ''}檔案含有完整的對話內容，請妥善保管。`, how,
+    ).then((a) => {
+      if (a) vscode.window.showInformationMessage('在另一台機器還原', { modal: true, detail: p.restoreHelp(path.basename(uri.fsPath)) });
+    });
   }
 
   terminal(name, cwd, command) {

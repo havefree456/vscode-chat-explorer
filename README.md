@@ -8,10 +8,10 @@
 
 ## 安裝
 
-把 `chat-explorer-0.1.0.vsix` 複製到機器上，執行：
+把 `chat-explorer-0.2.0.vsix` 複製到機器上，執行：
 
 ```
-code --install-extension chat-explorer-0.1.0.vsix
+code --install-extension chat-explorer-0.2.0.vsix
 ```
 
 或在 VSCode 的擴充功能檢視選「⋯」→「從 VSIX 安裝…」。需要 VSCode 1.85 以上。
@@ -32,6 +32,7 @@ code --install-extension chat-explorer-0.1.0.vsix
 | 繼續對話 | 終端機圖示：在該資料夾開終端機並執行 `claude --resume` |
 | 開新對話 | 資料夾右側的「＋」 |
 | 匯出 | 右鍵「匯出成 Markdown…」 |
+| 打包全部 | 「對話」標題列的「⋯」選單或根目錄右鍵：「打包根目錄下所有對話…」 |
 | 多選 | `Ctrl`／`Shift` 加點選，可一起移動、複製、刪除 |
 | 找對話 | 對話樹中按 `Ctrl+F`，搜尋所有對話的標題、資料夾與第一個問題 |
 | 找內容 | 預覽中按 `Ctrl+F`，搜尋已載入的內容 |
@@ -48,6 +49,27 @@ Claude Code 依工作目錄存放對話，所以 `claude --resume` 只列出目�
 - subagent 紀錄、大型工具輸出、`/rewind` 用的檔案檢查點都會一併處理。
 
 資料夾已被刪除或改名時，樹上會標示「資料夾已不存在」。把裡面的對話移到新的資料夾，就能繼續使用。
+
+## 打包所有對話
+
+「打包根目錄下所有對話…」會把根目錄底下每個資料夾的對話存成一個 `.tar.gz`，可用來備份，或搬到另一台機器。
+
+| 會收入 | 不會收入 |
+|---|---|
+| 對話、subagent 紀錄、大型工具輸出、專案記憶 | 登入憑證 |
+| `/rewind` 檢查點、任務、計畫 | `~/.claude.json` 的專案設定（信任資料夾、允許的工具、MCP，可能含有金鑰） |
+| 這些資料夾的輸入歷史，以及其中貼上的大段內容 | 全域設定、垃圾桶、你的程式碼檔案 |
+
+格式與 [claude-chat-migrate](https://github.com/havefree456/claude-chat-migrate) 相同。還原時，把打包檔和 `claude_chat_migrate.py` 複製到另一台機器的工作目錄，在那裡執行：
+
+```
+sh claude_chat_migrate.py unpack
+```
+
+兩邊的工作目錄路徑不同也沒關係，工具會自動轉換。它適用於 Linux。
+
+- 打包檔含有完整的對話內容，可能包括程式碼與機密。檔案權限設為只有自己能讀取，搬完請刪除。
+- 可以在使用中打包，但進行中的對話只包含到當下為止的內容。
 
 ## 安全機制
 

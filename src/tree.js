@@ -43,7 +43,7 @@ function folderItem(node, allFolders) {
   const hasChildren = root || node.count > 0 || (allFolders && !node.missing);
   const item = new vscode.TreeItem(node.name, root ? Collapse.Expanded : hasChildren ? Collapse.Collapsed : Collapse.None);
   item.id = `f:${node.path}`;
-  item.contextValue = node.missing ? 'folderMissing' : 'folder';
+  item.contextValue = node.missing ? 'folderMissing' : root ? 'folderRoot' : 'folder';
   item.description = [node.count ? String(node.count) : '', node.missing && '資料夾已不存在'].filter(Boolean).join(' · ');
   item.iconPath = node.missing
     ? new ThemeIcon('warning', new ThemeColor('list.warningForeground'))

@@ -34,6 +34,10 @@ class Provider {
   async restore(entry)
   async purge(entry)
 
+  archiveName()                          // 打包檔的預設檔名
+  async pack(roots, dest, { onProgress, signal }) // 打包所有對話，回傳 { conversations, size }；onProgress 收到 0～1
+  restoreHelp(file)                      // 如何在另一台機器還原的說明文字
+
   resumeCommand(conv)                    // 在 conv.folder 執行的接續指令
   newCommand()                           // 開新對話的指令
 }
@@ -52,4 +56,4 @@ class Provider {
 
 無法確定對話是否使用中、且 `force` 不為真時，丟出 `code` 為 `'MAYBE_LIVE'` 的錯誤，介面會詢問使用者，確認後以 `force: true` 重試。垃圾桶項目需要 `provider`、`id`、`title`、`folder`、`deletedAt`。
 
-請比照 `test/claude.test.js` 為新的供應者寫測試，並用真實的 CLI 確認移動與複製後的對話可以接續。
+請比照 `test/` 為新的供應者寫測試，並用真實的 CLI 確認移動與複製後的對話可以接續。
