@@ -1,0 +1,416 @@
+'use strict';
+
+const vscode = require('vscode');
+const os = require('os');
+const path = require('path');
+const { isDir, realPath, relUnder, samePath } = require('./fsx');
+const { keyOf, walkFolders } = require('./model');
+const { createProviders } = require('./providers');
+const { ChatTree, TrashTree } = require('./tree');
+const { Preview } = require('./preview');
+const { toMarkdown } = require('./markdown');
+
+const setContext = (key, value) => vscode.commands.executeCommand('setContext', `chatExplorer.${key}`, value);
+const short = (s) => (s.length > 40 ? `${s.slice(0, 40)}…` : s);
+const describe = (convs) => (convs.length === 1 ? `「${short(convs[0].title)}」` : ` ${convs.length} 個對話`);
+
+class App {
+  constructor(context) {
+    this.context = context;
+    this.root = context.workspaceState.get('root') || context.globalState.get('lastRoot') || null;
+    this.clipboard = null; // { cut: boolean, convs }
+    this.terminals = new Map();
+    this.lastRefresh = 0;
+
+    this.tree = new ChatTree((nodes, folder) => this.dropped(nodes, folder));
+    this.trash = new TrashTree();
+    this.view = vscode.window.createTreeView('chatExplorer.tree', {
+      treeDataProvider: this.tree, dragAndDropController: this.tree, canSelectMany: true, showCollapseAll: true,
+    });
+    this.trashView = vscode.window.createTreeView('chatExplorer.trash', { treeDataProvider: this.trash, canSelectMany: true });
+    this.preview = new Preview(context.extensionUri, (action, conv) => this.previewAction(action, conv));
+    this.loadProviders();
+    setContext('hasRoot', !!this.root);
+
+    const auto = () => { if (this.view.visible && Date.now() - this.lastRefresh > 3000) this.refresh(); };
+    context.subscriptions.push(
+      this.view, this.trashView,
+      this.view.onDidChangeVisibility(auto),
+      this.trashView.onDidChangeVisibility(() => this.refreshTrash()),
+      vscode.window.onDidChangeWindowState((s) => { if (s.focused) auto(); }),
+      vscode.workspace.onDidChangeConfiguration((e) => {
+        if (e.affectsConfiguration('chatExplorer')) { this.loadProviders(); this.refresh(); }
+      }),
+      vscode.window.onDidCloseTerminal((t) => { for (const [k, v] of this.terminals) if (v === t) this.terminals.delete(k); }),
+    );
+    this.registerCommands();
+    this.refresh();
+  }
+
+  loadProviders() {
+    const config = vscode.workspace.getConfiguration('chatExplorer');
+    this.providers = new Map(createProviders((k) => config.get(k)).map((p) => [p.id, p]));
+  }
+
+  provider(x) {
+    return this.providers.get(x.provider);
+  }
+
+  registerCommands() {
+    const on = (name, fn) => this.context.subscriptions.push(vscode.commands.registerCommand(`chatExplorer.${name}`, async (...args) => {
+      try {
+        return await fn(...args);
+      } catch (e) {
+        vscode.window.showErrorMessage(e.message);
+      }
+    }));
+    // 從選單觸發時會收到（點選的節點, 全部選取的節點）；從快捷鍵觸發時沒有參數，改用目前選取
+    const nodes = (node, all) => (Array.isArray(all) && all.length ? all : node ? [node] : this.view.selection);
+    const convs = (node, all) => nodes(node, all).filter((n) => n.type === 'conv').map((n) => n.conv);
+    const each = (name, fn) => on(name, (node, all) => { const c = convs(node, all); return c.length ? fn(c) : undefined; });
+    const single = (name, fn) => on(name, (node) => { const c = convs(node); return c.length ? fn(c[0]) : undefined; });
+    const folderOf = (node) => { const n = node || this.view.selection[0]; return !n ? this.tree.top : n.type === 'conv' ? n.parent : n; };
+    const entries = (node, all) => (Array.isArray(all) && all.length ? all : node ? [node] : this.trashView.selection);
+
+    on('selectRoot', () => this.selectRoot());
+    on('refresh', () => this.refresh());
+    on('showAllFolders', () => this.setAllFolders(true));
+    on('showChatFolders', () => this.setAllFolders(false));
+    single('open', (c) => this.preview.show(c, this.provider(c)));
+    single('resume', (c) => this.resume(c));
+    on('newChat', (node) => this.newChat(folderOf(node)));
+    each('moveTo', (c) => this.pickAndTransfer(c, true));
+    each('copyTo', (c) => this.pickAndTransfer(c, false));
+    each('cut', (c) => this.setClipboard({ cut: true, convs: c }));
+    each('copy', (c) => this.setClipboard({ cut: false, convs: c }));
+    on('paste', (node) => this.paste(folderOf(node)));
+    single('rename', (c) => this.rename(c));
+    each('delete', (c) => this.remove(c));
+    single('export', (c) => this.export(c));
+    single('copyResumeCommand', async (c) => {
+      await vscode.env.clipboard.writeText(this.provider(c).resumeCommand(c));
+      vscode.window.setStatusBarMessage('已複製接續指令', 3000);
+    });
+    single('openRaw', (c) => vscode.commands.executeCommand('vscode.open', vscode.Uri.file(c.file)));
+    on('restore', (node, all) => this.restore(entries(node, all)));
+    on('purge', (node, all) => this.purge(entries(node, all)));
+    on('emptyTrash', () => this.purge(this.trash.entries));
+  }
+
+  previewAction(action, conv) {
+    if (!['resume', 'moveTo', 'copyTo', 'rename', 'export', 'delete'].includes(action)) return;
+    // 對話狀態可能在預覽開啟後改變，優先使用樹上最新的資料
+    const node = this.tree.index.get(keyOf(conv)) || { type: 'conv', key: keyOf(conv), conv };
+    vscode.commands.executeCommand(`chatExplorer.${action}`, node);
+  }
+
+  // ---- 根目錄與重新整理 ----------------------------------------------------
+
+  async selectRoot() {
+    const known = [
+      ...(vscode.workspace.workspaceFolders || []).filter((f) => f.uri.scheme === 'file').map((f) => ({ path: f.uri.fsPath, note: '目前的工作區' })),
+      ...this.context.globalState.get('recentRoots', []).map((p) => ({ path: p, note: '最近使用' })),
+    ];
+    const root = await this.pickFolder('選擇根目錄', '選擇或輸入資料夾路徑，會列出它底下所有的對話', known, this.root);
+    if (!root) return;
+    this.root = root;
+    const recent = [root, ...this.context.globalState.get('recentRoots', []).filter((p) => !samePath(p, root))].slice(0, 8);
+    await this.context.workspaceState.update('root', root);
+    await this.context.globalState.update('lastRoot', root);
+    await this.context.globalState.update('recentRoots', recent);
+    setContext('hasRoot', true);
+    await this.refresh();
+  }
+
+  setAllFolders(value) {
+    this.tree.allFolders = value;
+    setContext('allFolders', value);
+    return this.refresh();
+  }
+
+  /** 重新掃描。執行中再次呼叫時，會在這一輪結束後再掃一次，確保結果是最新的。 */
+  refresh() {
+    if (this.refreshing) {
+      this.again = true;
+      return this.refreshing;
+    }
+    this.refreshing = (async () => {
+      do {
+        this.again = false;
+        await vscode.window.withProgress({ location: { viewId: 'chatExplorer.tree' } }, () => this.scan());
+      } while (this.again);
+    })().catch((e) => vscode.window.showErrorMessage(`無法讀取對話清單：${e.message}`)).finally(() => {
+      this.refreshing = null;
+      this.lastRefresh = Date.now();
+    });
+    return this.refreshing;
+  }
+
+  async scan() {
+    await this.refreshTrash();
+    const root = this.root;
+    if (!root) return this.tree.clear();
+    const forms = [...new Set([path.resolve(root), await realPath(root)])];
+    const available = [];
+    for (const p of this.providers.values()) if (await p.available()) available.push(p);
+    const convs = (await Promise.all(available.map((p) => p.scan(forms)))).flat();
+    if (root !== this.root) return; // 掃描期間換了根目錄，下一輪會重掃
+    await this.tree.setData(root, forms, convs);
+    this.view.description = root;
+    this.view.message = !available.length
+      ? `找不到對話資料夾：${[...this.providers.values()].map((p) => p.projects).join('、')}。如果 Claude Code 使用其他設定目錄，請在設定 chatExplorer.claude.configDir 中指定。`
+      : convs.length ? undefined : '這個根目錄底下沒有對話。';
+  }
+
+  async refreshTrash() {
+    const lists = await Promise.all([...this.providers.values()].map((p) => p.listTrash()));
+    this.trash.setData(lists.flat().sort((a, b) => b.deletedAt - a.deletedAt));
+  }
+
+  // ---- 選擇資料夾 ----------------------------------------------------------
+
+  /** 從清單挑選、直接輸入路徑，或用系統對話框瀏覽。回傳存在的資料夾路徑。 */
+  async pickFolder(title, placeholder, known, start) {
+    const seen = new Set();
+    const items = known.filter((k) => !seen.has(k.path) && seen.add(k.path))
+      .map((k) => ({ label: k.label || path.basename(k.path) || k.path, description: k.note, detail: k.path, path: k.path }));
+    const browse = { label: '$(folder-opened) 瀏覽…', alwaysShow: true, browse: true };
+    const picked = await new Promise((resolve) => {
+      const qp = vscode.window.createQuickPick();
+      Object.assign(qp, { title, placeholder, matchOnDetail: true, matchOnDescription: true, items: [browse, ...items] });
+      qp.onDidChangeValue((v) => {
+        const p = v.trim().replace(/^~(?=$|[\\/])/, os.homedir());
+        const typed = path.isAbsolute(p) ? [{ label: `$(arrow-right) ${p}`, description: '使用輸入的路徑', alwaysShow: true, path: p }] : [];
+        qp.items = [...typed, browse, ...items];
+      });
+      qp.onDidAccept(() => { resolve(qp.selectedItems[0] || qp.activeItems[0]); qp.hide(); });
+      qp.onDidHide(() => { resolve(undefined); qp.dispose(); });
+      qp.show();
+    });
+    if (!picked) return undefined;
+    let result = picked.path;
+    if (picked.browse) {
+      const uris = await vscode.window.showOpenDialog({
+        title, canSelectFolders: true, canSelectFiles: false, openLabel: '選擇',
+        defaultUri: start ? vscode.Uri.file(start) : undefined,
+      });
+      if (!uris || !uris.length) return undefined;
+      result = uris[0].fsPath;
+    }
+    result = path.resolve(result);
+    if (!(await isDir(result))) throw new Error(`找不到資料夾：${result}`);
+    return result;
+  }
+
+  // ---- 移動與複製 ----------------------------------------------------------
+
+  async pickAndTransfer(convs, move) {
+    const folders = this.tree.top
+      ? [...walkFolders(this.tree.top)].filter((f) => !f.missing).map((f) => ({
+        path: f.path,
+        label: f.parent ? path.relative(this.tree.top.path, f.path) : f.name,
+        note: f.count ? `${f.count} 個對話` : '',
+      }))
+      : [];
+    const verb = move ? '移動' : '複製';
+    const folder = await this.pickFolder(`${verb}${describe(convs)}到…`, '選擇或輸入目的地資料夾', folders, this.root);
+    if (folder) await this.transfer(convs, folder, move);
+  }
+
+  async dropped(nodes, folder) {
+    const convs = nodes.filter((n) => n.parent !== folder).map((n) => n.conv);
+    if (!convs.length) return;
+    if (folder.missing) {
+      vscode.window.showErrorMessage(`資料夾已不存在：${folder.path}`);
+      return;
+    }
+    const yes = '移動';
+    const answer = await vscode.window.showWarningMessage(`要將${describe(convs)}移動到「${folder.name}」嗎？`, { modal: true, detail: folder.path }, yes);
+    if (answer === yes) await this.transfer(convs, folder.path, true);
+  }
+
+  setClipboard(value) {
+    this.clipboard = value;
+    this.tree.cutKeys = new Set(value && value.cut ? value.convs.map(keyOf) : []);
+    this.tree.redraw();
+    setContext('canPaste', !!value);
+    if (value) vscode.window.setStatusBarMessage(`已${value.cut ? '剪下' : '複製'}${describe(value.convs)}，選擇資料夾後貼上`, 4000);
+  }
+
+  async paste(folder) {
+    if (!this.clipboard || !folder) return;
+    const { cut, convs } = this.clipboard;
+    if (cut) this.setClipboard(null);
+    await this.transfer(convs, folder.path, cut);
+  }
+
+  /**
+   * 逐一處理對話。無法判斷是否使用中的會集中詢問一次，失敗的彙整成一則訊息。
+   * 回傳成功的 { conv, result }。
+   */
+  async runEach(convs, verb, fn) {
+    const done = [];
+    const failed = [];
+    const run = async (list, force) => {
+      const unsure = [];
+      await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: `正在${verb}${describe(convs)}` }, async (progress) => {
+        for (const conv of list) {
+          if (list.length > 1) progress.report({ message: short(conv.title), increment: 100 / list.length });
+          try {
+            done.push({ conv, result: await fn(this.provider(conv), conv, force) });
+          } catch (e) {
+            if (e.code === 'MAYBE_LIVE') unsure.push(conv);
+            else failed.push(`${short(conv.title)}」${e.message}`);
+          }
+        }
+      });
+      return unsure;
+    };
+    const unsure = await run(convs, false);
+    if (unsure.length) {
+      const yes = `仍要${verb}`;
+      const answer = await vscode.window.showWarningMessage(`無法確定${describe(unsure)}是否正在使用`, {
+        modal: true,
+        detail: `可能正在其他終端機或另一台主機上開啟，也可能是上次沒有正常結束。請先確認已經關閉，否則${verb}後可能遺失之後的內容。`,
+      }, yes);
+      if (answer === yes) await run(unsure, true);
+    }
+    if (failed.length === 1) vscode.window.showErrorMessage(`無法${verb}「${failed[0]}`);
+    else if (failed.length) vscode.window.showErrorMessage(`${failed.length} 個對話無法${verb}：「${failed.slice(0, 3).join('；「')}${failed.length > 3 ? '…' : ''}`);
+    return done;
+  }
+
+  async transfer(convs, folder, move) {
+    const verb = move ? '移動' : '複製';
+    const done = await this.runEach(convs, verb, (p, c, force) => (move ? p.move(c, folder, { force }) : p.copy(c, folder)));
+    if (!done.length) return;
+    if (move) for (const { conv, result } of done) this.followPreview(conv, result);
+    await this.refresh();
+    this.revealConv(done[0].result);
+    const outside = this.root && relUnder(await realPath(this.root), await realPath(folder)) === null;
+    const text = `已${verb}${describe(done.map((d) => d.conv))}到 ${folder}${outside ? '（在目前的根目錄之外，清單中不會顯示）' : ''}`;
+    if (!move) {
+      vscode.window.showInformationMessage(text);
+      return;
+    }
+    // 不等待訊息，否則指令會一直停在執行中
+    vscode.window.showInformationMessage(text, '復原').then(async (a) => {
+      if (!a) return;
+      const back = await this.runEach(done.map((d) => d.result), '移回', (p, c, force) =>
+        p.move(c, done.find((d) => d.result === c).conv.folder, { force }));
+      for (const { conv, result } of back) this.followPreview(conv, result);
+      await this.refresh();
+    });
+  }
+
+  followPreview(before, after) {
+    const c = this.preview.conv;
+    if (c && c.id === before.id && c.provider === before.provider) this.preview.update(after);
+  }
+
+  revealConv(conv) {
+    const node = this.tree.index.get(keyOf(conv));
+    if (node && this.view.visible) this.view.reveal(node, { select: true, focus: false }).then(undefined, () => {});
+  }
+
+  // ---- 其他操作 ------------------------------------------------------------
+
+  async rename(conv) {
+    const title = await vscode.window.showInputBox({
+      title: '重新命名對話', value: conv.title, validateInput: (v) => (v.trim() ? undefined : '請輸入標題'),
+    });
+    if (title === undefined || title.trim() === conv.title) return;
+    const done = await this.runEach([conv], '重新命名', (p, c, force) => p.rename(c, title.trim(), { force }));
+    if (!done.length) return;
+    this.followPreview(conv, { ...conv, title: title.trim() });
+    await this.refresh();
+  }
+
+  async remove(convs) {
+    const yes = '移到垃圾桶';
+    const detail = convs.length > 1 ? `${convs.slice(0, 5).map((c) => short(c.title)).join('\n')}${convs.length > 5 ? '\n…' : ''}\n\n可以從垃圾桶還原。` : '可以從垃圾桶還原。';
+    if (await vscode.window.showWarningMessage(`要刪除${describe(convs)}嗎？`, { modal: true, detail }, yes) !== yes) return;
+    const done = await this.runEach(convs, '刪除', (p, c, force) => p.trash(c, { force }));
+    if (!done.length) return;
+    for (const { conv } of done) this.preview.close(conv);
+    await this.refresh();
+    vscode.window.showInformationMessage(`已將${describe(done.map((d) => d.conv))}移到垃圾桶`, '復原').then((a) => {
+      if (a) return this.restore(done.map((d) => d.result));
+    });
+  }
+
+  async restore(entries) {
+    if (!entries.length) return;
+    const done = await this.runEach(entries, '還原', (p, e) => p.restore(e));
+    await this.refresh();
+    if (done.length) vscode.window.showInformationMessage(`已還原${describe(done.map((d) => d.conv))}`);
+  }
+
+  async purge(entries) {
+    if (!entries.length) return;
+    const yes = '永久刪除';
+    if (await vscode.window.showWarningMessage(`要永久刪除${describe(entries)}嗎？`, { modal: true, detail: '刪除後無法復原。' }, yes) !== yes) return;
+    await this.runEach(entries, '永久刪除', (p, e) => p.purge(e));
+    await this.refreshTrash();
+  }
+
+  async resume(conv) {
+    if (!(await isDir(conv.folder))) {
+      const pick = '移動到…';
+      const a = await vscode.window.showErrorMessage(`資料夾已不存在，無法繼續對話：${conv.folder}。請先把對話移動到現有的資料夾。`, pick);
+      if (a) await this.pickAndTransfer([conv], true);
+      return;
+    }
+    if (conv.state === 'live') {
+      const own = this.terminals.get(conv.id);
+      if (own) return own.show();
+      const yes = '仍要開啟';
+      const a = await vscode.window.showWarningMessage('這個對話已在另一個終端機中開啟', { modal: true, detail: '同時接續同一個對話，兩邊的內容會混在一起。' }, yes);
+      if (a !== yes) return;
+    }
+    const t = this.terminal(short(conv.title), conv.folder, this.provider(conv).resumeCommand(conv));
+    this.terminals.set(conv.id, t);
+  }
+
+  async newChat(folder) {
+    if (!folder) return;
+    if (!(await isDir(folder.path))) throw new Error(`資料夾已不存在：${folder.path}`);
+    let [p] = this.providers.values();
+    if (this.providers.size > 1) {
+      const pick = await vscode.window.showQuickPick([...this.providers.values()].map((x) => ({ label: x.label, provider: x })), { title: '使用哪個工具開新對話？' });
+      if (!pick) return;
+      p = pick.provider;
+    }
+    this.terminal(folder.name, folder.path, p.newCommand());
+  }
+
+  terminal(name, cwd, command) {
+    const t = vscode.window.createTerminal({ name, cwd, iconPath: new vscode.ThemeIcon('comment-discussion') });
+    t.show();
+    t.sendText(command);
+    return t;
+  }
+
+  async export(conv) {
+    const name = `${conv.title.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').slice(0, 80).trim() || conv.id}.md`;
+    const uri = await vscode.window.showSaveDialog({
+      title: '匯出對話', defaultUri: vscode.Uri.file(path.join((await isDir(conv.folder)) ? conv.folder : os.homedir(), name)), filters: { Markdown: ['md'] },
+    });
+    if (!uri) return;
+    const data = await this.provider(conv).read(conv, { limit: Infinity });
+    await vscode.workspace.fs.writeFile(uri, Buffer.from(toMarkdown(conv, data), 'utf8'));
+    vscode.window.showInformationMessage(`已匯出到 ${uri.fsPath}`, '開啟').then((a) => {
+      if (a) vscode.window.showTextDocument(uri);
+    });
+  }
+}
+
+let app;
+module.exports = {
+  activate(context) {
+    app = new App(context);
+  },
+  deactivate() {
+    app = undefined;
+  },
+};
