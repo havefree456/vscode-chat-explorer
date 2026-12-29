@@ -153,4 +153,4 @@ class Scanner {
   }
 }
 
-module.exports = { Scanner };
+module.exports = { Scanner, readMeta, titleOf };

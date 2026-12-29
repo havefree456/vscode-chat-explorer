@@ -8,7 +8,7 @@ const keyOf = (conv) => `${conv.provider}:${conv.file}`;
 const byName = new Intl.Collator('zh-Hant', { numeric: true, sensitivity: 'base' }).compare;
 
 function folderNode(parent, name, full) {
-  return { type: 'folder', parent, name, path: full, folders: new Map(), convs: [], count: 0, missing: false };
+  return { type: 'folder', parent, name, path: full, folders: new Map(), convs: [], count: 0, bytes: 0, missing: false };
 }
 
 const childKey = (name) => (WIN ? name.toLowerCase() : name);
@@ -42,10 +42,18 @@ function buildTree(root, forms, convs) {
     for (const c of n.folders.values()) sort(c);
   };
   sort(top);
+  sumBytes(top);
   return { top, index };
 }
 
 const sortedFolders = (node) => [...node.folders.values()].sort((a, b) => byName(a.name, b.name));
+
+/** 由下往上加總每個資料夾（含子資料夾）中對話占用的容量。 */
+function sumBytes(node) {
+  node.bytes = node.convs.reduce((a, c) => a + (c.conv.bytes || 0), 0);
+  for (const c of node.folders.values()) node.bytes += sumBytes(c);
+  return node.bytes;
+}
 
 function* walkFolders(node) {
   yield node;
@@ -71,7 +79,8 @@ function dateTime(ts) {
 function fileSize(n) {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  if (n < 1024 ** 3) return `${(n / 1024 ** 2).toFixed(1)} MB`;
+  return `${(n / 1024 ** 3).toFixed(2)} GB`;
 }
 
-module.exports = { keyOf, buildTree, childFolder, sortedFolders, walkFolders, relativeTime, dateTime, fileSize };
+module.exports = { keyOf, buildTree, childFolder, sortedFolders, sumBytes, walkFolders, relativeTime, dateTime, fileSize };

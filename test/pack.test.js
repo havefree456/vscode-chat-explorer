@@ -39,7 +39,7 @@ function extract(base, file) {
   return { read, manifest: JSON.parse(read('manifest.json')), history: read('history.jsonl').toString() };
 }
 
-test('打包根目錄下所有對話與相關資料', async (t) => {
+test('打包（保留結構）：根目錄下所有對話與相關資料', async (t) => {
   const l = lab(t);
   const a = path.join(l.root, 'a_1');
   // 讓 slug 剛好跨越 1 MB 的讀取區塊
@@ -64,7 +64,7 @@ test('打包根目錄下所有對話與相關資料', async (t) => {
 
   const dest = path.join(l.base, 'all.tar.gz');
   const ratios = [];
-  const r = await l.provider.pack([l.root], dest, { onProgress: (x) => ratios.push(x) });
+  const r = await l.provider.pack([l.root], dest, { keepFolders: true, onProgress: (x) => ratios.push(x) });
   assert.equal(r.conversations, 2);
   assert.equal(ratios.at(-1), 1);
   const { read, manifest, history } = extract(l.base, dest);
@@ -102,7 +102,7 @@ test('打包：同一專案資料夾中不屬於根目錄的對話不收', async
     put(path.join(l.cfg, 'projects', project, `${sid}.jsonl`), `${JSON.stringify({ type: 'user', cwd, message: { role: 'user', content: 'q' } })}\n`);
     put(path.join(l.cfg, 'projects', project, sid, 'tool-results', 'r.txt'), sid);
   }
-  await l.provider.pack([l.root], path.join(l.base, 'y.tar.gz'));
+  await l.provider.pack([l.root], path.join(l.base, 'y.tar.gz'), { keepFolders: true });
   const { manifest } = extract(l.base, path.join(l.base, 'y.tar.gz'));
   assert.deepEqual(Object.keys(manifest.files), [`projects/${project}/${id(1)}/tool-results/r.txt`, `projects/${project}/${id(1)}.jsonl`]);
   assert.equal(manifest.projects[0].status, 'renamed');

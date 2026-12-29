@@ -66,7 +66,7 @@ class Preview {
         `${dateTime(c.createdAt)} ～ ${dateTime(c.updatedAt)}`,
         `${(this.entries || []).filter((e) => e.role === 'user' && e.kind === 'prompt').length} 則提問`,
         ...(this.models || []),
-        fileSize(c.size),
+        fileSize(c.bytes || c.size),
       ],
     });
   }

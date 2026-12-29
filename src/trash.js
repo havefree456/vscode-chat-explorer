@@ -4,7 +4,7 @@
 
 const fsp = require('fs').promises;
 const path = require('path');
-const { exists, moveEntry, randomId } = require('./fsx');
+const { exists, moveEntry, diskSize, randomId } = require('./fsx');
 
 class Trash {
   constructor(dir) {
@@ -43,7 +43,7 @@ class Trash {
     for (const n of names) {
       try {
         const e = JSON.parse(await fsp.readFile(path.join(this.dir, n, 'manifest.json'), 'utf8'));
-        if (e.id === n && Array.isArray(e.items)) out.push(e);
+        if (e.id === n && Array.isArray(e.items)) out.push({ ...e, bytes: await diskSize(path.join(this.dir, n, 'data')) });
       } catch { /* 不是垃圾桶項目 */ }
     }
     return out.sort((a, b) => b.deletedAt - a.deletedAt);

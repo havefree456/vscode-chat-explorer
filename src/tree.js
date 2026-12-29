@@ -3,7 +3,7 @@
 
 const vscode = require('vscode');
 const fsp = require('fs').promises;
-const { buildTree, childFolder, sortedFolders, relativeTime, dateTime, fileSize } = require('./model');
+const { buildTree, childFolder, sortedFolders, sumBytes, relativeTime, dateTime, fileSize } = require('./model');
 
 const MIME = 'application/vnd.code.tree.chatexplorer.tree';
 const STATE_TEXT = { live: '使用中', maybe: '可能使用中' };
@@ -17,7 +17,7 @@ function convItem(node, cut) {
   const item = new vscode.TreeItem(c.title, Collapse.None);
   item.id = `c:${node.key}`;
   item.contextValue = `conv.${c.state}`;
-  item.description = [relativeTime(c.updatedAt), STATE_TEXT[c.state], cut && '已剪下'].filter(Boolean).join(' · ');
+  item.description = [relativeTime(c.updatedAt), fileSize(c.bytes), STATE_TEXT[c.state], cut && '已剪下'].filter(Boolean).join(' · ');
   item.iconPath = c.state === 'live'
     ? new ThemeIcon('comment-discussion', new ThemeColor('charts.green'))
     : new ThemeIcon(c.headless ? 'terminal' : 'comment-discussion');
@@ -27,7 +27,7 @@ function convItem(node, cut) {
   tip.appendMarkdown([
     `- 最後更新：${dateTime(c.updatedAt)}`,
     `- 建立時間：${dateTime(c.createdAt)}`,
-    `- 大小：${fileSize(c.size)}`,
+    `- 占用容量：${fileSize(c.bytes)}${c.bytes > c.size ? `（對話 ${fileSize(c.size)}，附屬檔案 ${fileSize(c.bytes - c.size)}）` : ''}`,
     c.branch && `- 分支：${plain(c.branch)}`,
     c.headless && '- 以 `claude -p` 或 SDK 執行（不會出現在 `/resume` 清單）',
     c.state === 'maybe' && '- 可能正在使用，或在另一台主機上開啟',
@@ -44,7 +44,7 @@ function folderItem(node, allFolders) {
   const item = new vscode.TreeItem(node.name, root ? Collapse.Expanded : hasChildren ? Collapse.Collapsed : Collapse.None);
   item.id = `f:${node.path}`;
   item.contextValue = node.missing ? 'folderMissing' : root ? 'folderRoot' : 'folder';
-  item.description = [node.count ? String(node.count) : '', node.missing && '資料夾已不存在'].filter(Boolean).join(' · ');
+  item.description = [node.count ? `${node.count} 個` : '', node.count ? fileSize(node.bytes) : '', node.missing && '資料夾已不存在'].filter(Boolean).join(' · ');
   item.iconPath = node.missing
     ? new ThemeIcon('warning', new ThemeColor('list.warningForeground'))
     : new ThemeIcon(root ? 'root-folder' : 'folder');
@@ -84,6 +84,12 @@ class ChatTree {
     await check(top, false);
     this.top = top;
     this.index = index;
+    this.emitter.fire();
+  }
+
+  /** 容量在背景算好之後更新每個資料夾的合計。 */
+  updateSizes() {
+    if (this.top) sumBytes(this.top);
     this.emitter.fire();
   }
 
@@ -146,8 +152,8 @@ class TrashTree {
     item.id = e.id;
     item.contextValue = 'trashed';
     item.iconPath = new ThemeIcon('trash');
-    item.description = `${relativeTime(e.deletedAt)}刪除`;
-    item.tooltip = `${e.title}\n原資料夾：${e.folder}\n刪除時間：${dateTime(e.deletedAt)}`;
+    item.description = `${relativeTime(e.deletedAt)}刪除 · ${fileSize(e.bytes)}`;
+    item.tooltip = `${e.title}\n原資料夾：${e.folder}\n刪除時間：${dateTime(e.deletedAt)}\n占用容量：${fileSize(e.bytes)}`;
     return item;
   }
 }

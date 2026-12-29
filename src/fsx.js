@@ -123,6 +123,15 @@ async function moveEntry(src, dest) {
   }
 }
 
+/** 檔案或整個資料夾的大小；不存在時為 0，不跟隨符號連結。 */
+async function diskSize(p) {
+  const st = await fsp.lstat(p).catch(() => null);
+  if (!st) return 0;
+  if (!st.isDirectory()) return st.size;
+  const names = await fsp.readdir(p).catch(() => []);
+  return (await mapLimit(names, 8, (n) => diskSize(path.join(p, n)))).reduce((a, b) => a + b, 0);
+}
+
 const randomId = () => crypto.randomBytes(6).toString('hex');
 
-module.exports = { WIN, exists, isDir, realPath, samePath, relUnder, mapLimit, readLines, rewriteLines, moveEntry, randomId };
+module.exports = { WIN, exists, isDir, realPath, samePath, relUnder, mapLimit, readLines, rewriteLines, moveEntry, diskSize, randomId };

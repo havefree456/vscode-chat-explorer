@@ -12,8 +12,9 @@ const path = require('path');
 const zlib = require('zlib');
 const crypto = require('crypto');
 const { pipeline } = require('stream/promises');
-const { relUnder, randomId } = require('../../fsx');
+const { relUnder, isDir, rewriteLines, randomId } = require('../../fsx');
 const { UUID, MAX_NAME, encode, matchesName } = require('./paths');
+const { makeRewriter, copyTree } = require('./transfer');
 const tar = require('../../tar');
 
 const TOP = 'claude-chat-migrate';
@@ -73,19 +74,13 @@ async function completeSize(fh, size) {
 }
 
 /**
- * @param {{ dir: string, scanner: import('./scan').Scanner }} provider
- * @param {string[]} forms 根目錄的不同寫法（原路徑、解析符號連結後的路徑）
- * @param {string} dest 輸出檔案
+ * 保留資料夾結構：每個專案資料夾原樣收入，連同專案記憶。
+ * 回傳 { projects, ids, total, steps }；steps 依序執行，各回傳要收入的 [封存內的相對路徑, 實際路徑]。
  */
-async function pack(provider, forms, dest, { onProgress = () => {}, signal } = {}) {
-  const { dir, scanner } = provider;
-  const convs = await scanner.scan(forms);
-  if (!convs.length) throw new Error('這個根目錄底下沒有對話可以打包。');
-
-  // ---- 收集檔案 ----
-  const entries = []; // [封存內的相對路徑, 實際路徑]
+async function keepLayout({ scanner }, forms, convs) {
   const projects = [];
   const ids = new Set();
+  const entries = [];
   const byProject = new Map();
   for (const c of convs) {
     if (!byProject.has(c.project)) byProject.set(c.project, []);
@@ -121,8 +116,60 @@ async function pack(provider, forms, dest, { onProgress = () => {}, signal } = {
     });
     for (const id of own) ids.add(id);
   }
-  const total = projects.reduce((a, p) => a + p.bytes, 0);
+  return { projects, ids, total: projects.reduce((a, p) => a + p.bytes, 0), steps: [async () => entries] };
+}
 
+/**
+ * 不保留資料夾結構：所有對話都改屬根目錄本身，還原時就會全部放進同一個資料夾。
+ * 專案記憶屬於資料夾而不是對話，合在一起會互相覆蓋，所以不收。
+ */
+async function flatLayout({ scanner }, forms, convs) {
+  const root = forms[forms.length - 1]; // 解析符號連結後的路徑，與 Claude Code 的記錄方式一致
+  const name = encode(root);
+  const project = { name, status: 'exact', root_form: root, path: root, rel: '', sessions: convs.length, session_ids: [], files: 0, bytes: 0 };
+  const ids = new Set();
+  const steps = [];
+  let total = 0;
+  for (const c of convs) {
+    const src = c.file.slice(0, -6);
+    // 手動複製過的檔案可能讓同一個編號出現在兩個資料夾，合在一起時要換新編號
+    const id = ids.has(c.id) ? crypto.randomUUID() : c.id;
+    ids.add(id);
+    project.session_ids.push(id);
+    total += c.size;
+    steps.push(async (work) => {
+      let main = c.file;
+      let side = src;
+      if (c.project !== name || c.cwd !== root || id !== c.id) {
+        const rw = makeRewriter({ oldCwd: c.cwd, newCwd: root, oldProject: c.project, newProject: name, oldId: c.id, newId: id });
+        main = path.join(work, 'main.jsonl');
+        side = path.join(work, 'side');
+        await fsp.mkdir(work, { mode: 0o700 });
+        await rewriteLines(c.file, main, rw.line);
+        if (await isDir(src)) await copyTree(src, side, rw);
+      }
+      const entries = [[`projects/${name}/${id}.jsonl`, main]];
+      for (const rel of await walk(side)) entries.push([`projects/${name}/${id}/${rel}`, path.join(side, rel)]);
+      project.files += entries.length;
+      return entries;
+    });
+  }
+  return { projects: [project], ids, total, steps };
+}
+
+/**
+ * @param {{ dir: string, scanner: import('./scan').Scanner }} provider
+ * @param {string[]} forms 根目錄的不同寫法（原路徑、解析符號連結後的路徑）
+ * @param {string} dest 輸出檔案
+ */
+async function pack(provider, forms, dest, { keepFolders = false, onProgress = () => {}, signal } = {}) {
+  const { dir, scanner } = provider;
+  const convs = await scanner.scan(forms);
+  if (!convs.length) throw new Error('這個根目錄底下沒有對話可以打包。');
+  const { projects, ids, total, steps } = await (keepFolders ? keepLayout : flatLayout)(provider, forms, convs);
+
+  // ---- 其他相關資料 ----
+  const entries = [];
   const extras = { 'file-history': 0, tasks: 0, todos: 0, plans: 0, 'paste-cache': 0 };
   for (const id of [...ids].sort()) {
     for (const cat of ['file-history', 'tasks']) {
@@ -146,11 +193,11 @@ async function pack(provider, forms, dest, { onProgress = () => {}, signal } = {
   const history = [];
   const historyText = await fsp.readFile(path.join(dir, 'history.jsonl'), 'utf8').catch(() => '');
   for (const line of historyText.split('\n')) {
-    let project;
-    try { ({ project } = JSON.parse(line)); } catch { continue; }
-    if (typeof project !== 'string' || !forms.some((f) => relUnder(f, project) !== null)) continue;
-    history.push(line);
+    let o;
+    try { o = JSON.parse(line); } catch { continue; }
+    if (!o || typeof o.project !== 'string' || !forms.some((f) => relUnder(f, o.project) !== null)) continue;
     collect(line);
+    history.push(keepFolders || o.project === projects[0].path ? line : JSON.stringify({ ...o, project: projects[0].path }));
   }
 
   // ---- 寫出 ----
@@ -205,6 +252,11 @@ async function pack(provider, forms, dest, { onProgress = () => {}, signal } = {
   }
 
   async function* archive() {
+    const work = path.join(tmp, 'work');
+    for (const step of steps) {
+      for (const [rel, src] of await step(work)) yield* addFile(rel, src);
+      await fsp.rm(work, { recursive: true, force: true });
+    }
     for (const [rel, src] of entries) yield* addFile(rel, src);
     // 計畫與貼上內容要看過所有對話，才知道哪些有被引用
     for (const n of await walk(path.join(dir, 'plans'))) {
@@ -226,6 +278,7 @@ async function pack(provider, forms, dest, { onProgress = () => {}, signal } = {
       format: TOP,
       format_version: 1,
       tool_version: 'chat-explorer',
+      keep_folders: keepFolders,
       created_at: localIso(new Date()),
       source: {
         host: os.hostname(),
@@ -250,16 +303,17 @@ async function pack(provider, forms, dest, { onProgress = () => {}, signal } = {
     yield tar.end();
   }
 
-  // 先寫到暫存檔，完成後才改成正式檔名，失敗或取消都不會留下不完整的打包檔
+  // 先寫到旁邊的暫存資料夾，完成後才改成正式檔名，失敗或取消都不會留下不完整的打包檔
   const tmp = `${dest}.${randomId()}.partial`;
+  const out = path.join(tmp, 'archive');
+  await fsp.mkdir(tmp, { mode: 0o700 });
   try {
-    await pipeline(archive, zlib.createGzip({ level: 6 }), fs.createWriteStream(tmp, { flags: 'wx', mode: 0o600 }), { signal });
-    await fsp.rename(tmp, dest);
-  } catch (e) {
-    await fsp.rm(tmp, { force: true });
-    throw e;
+    await pipeline(archive, zlib.createGzip({ level: 6 }), fs.createWriteStream(out, { flags: 'wx', mode: 0o600 }), { signal });
+    await fsp.rename(out, dest);
+  } finally {
+    await fsp.rm(tmp, { recursive: true, force: true });
   }
   return { conversations: convs.length, folders: projects.length, size: (await fsp.stat(dest)).size };
 }
 
-module.exports = { pack, archiveName };
+module.exports = { TOP, pack, archiveName };

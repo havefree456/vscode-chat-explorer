@@ -4,7 +4,7 @@
 const fsp = require('fs').promises;
 const path = require('path');
 const crypto = require('crypto');
-const { exists, isDir, realPath, samePath, rewriteLines, randomId } = require('../../fsx');
+const { exists, isDir, realPath, samePath, rewriteLines, diskSize, randomId } = require('../../fsx');
 const { Trash } = require('../../trash');
 const { UUID, MAX_NAME, resolveClaudeDir, encode, matchesName } = require('./paths');
 const { Scanner } = require('./scan');
@@ -12,6 +12,7 @@ const { loadLive } = require('./live');
 const { readTranscript } = require('./transcript');
 const { makeRewriter, copyTree } = require('./transfer');
 const { pack, archiveName } = require('./pack');
+const { Package } = require('./unpack');
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -24,6 +25,7 @@ class ClaudeProvider {
     this.command = (options.command || '').trim() || 'claude';
     this.projects = path.join(this.dir, 'projects');
     this.scanner = new Scanner(this.dir);
+    this.sizes = new Map();
     this.trashBin = new Trash(path.join(this.dir, 'chat-explorer-trash'));
   }
 
@@ -33,7 +35,31 @@ class ClaudeProvider {
 
   async scan(roots) {
     const [rows, live] = await Promise.all([this.scanner.scan(roots), loadLive(this.dir)]);
-    return rows.map((r) => ({ ...r, provider: this.id, state: live(r.id, r.mtimeMs) }));
+    return rows.map((r) => {
+      const c = this.sizes.get(r.file);
+      const measured = !!c && c.size === r.size && c.mtimeMs === r.mtimeMs;
+      return { ...r, provider: this.id, state: live(r.id, r.mtimeMs), bytes: measured ? c.bytes : r.size, measured };
+    });
+  }
+
+  /** 對話占用的所有檔案與資料夾（不一定都存在）。 */
+  async pathsOf(conv) {
+    const todos = path.join(this.dir, 'todos');
+    const names = (await fsp.readdir(todos).catch(() => [])).filter((n) => n.startsWith(conv.id));
+    return [
+      conv.file,
+      conv.file.slice(0, -6),
+      ...['file-history', 'tasks', 'session-env'].map((d) => path.join(this.dir, d, conv.id)),
+      ...names.map((n) => path.join(todos, n)),
+    ];
+  }
+
+  /** 對話實際占用的容量，含 subagent 紀錄、工具輸出與檔案檢查點。結果會快取到對話有新內容為止。 */
+  async measure(conv) {
+    const sizes = await Promise.all((await this.pathsOf(conv)).map(diskSize));
+    const bytes = sizes.reduce((a, b) => a + b, 0);
+    this.sizes.set(conv.file, { size: conv.size, mtimeMs: conv.mtimeMs, bytes });
+    return bytes;
   }
 
   read(conv, options) {
@@ -181,16 +207,8 @@ class ClaudeProvider {
   /** 移到垃圾桶。 */
   async trash(conv, { force = false } = {}) {
     await this.assertIdle(conv, force);
-    const todos = path.join(this.dir, 'todos');
-    const todoFiles = (await fsp.readdir(todos).catch(() => [])).filter((n) => n.startsWith(conv.id)).map((n) => path.join(todos, n));
-    const paths = [
-      conv.file,
-      conv.file.slice(0, -6),
-      ...['file-history', 'tasks', 'session-env'].map((d) => path.join(this.dir, d, conv.id)),
-      ...todoFiles,
-    ];
     const { id, title, folder, updatedAt } = conv;
-    return this.trashBin.put({ provider: this.id, sessionId: id, title, folder, updatedAt }, paths);
+    return this.trashBin.put({ provider: this.id, sessionId: id, title, folder, updatedAt }, await this.pathsOf(conv));
   }
 
   async listTrash() {
@@ -199,13 +217,24 @@ class ClaudeProvider {
 
   async restore(entry) {
     await this.trashBin.restore(entry);
-    // Claude Code 啟動時會刪除太久沒更新的對話；已超過期限的要更新時間，否則一還原又會被清掉
-    const main = entry.items.map((i) => i.from).find((p) => p.endsWith('.jsonl'));
-    const st = main && (await fsp.stat(main).catch(() => null));
-    if (st && Date.now() - st.mtimeMs > ((await this.cleanupDays()) - 1) * DAY) {
-      const now = new Date();
-      await fsp.utimes(main, now, now);
+    await this.keepAlive(entry.items.map((i) => i.from).filter((p) => p.endsWith('.jsonl')));
+  }
+
+  /**
+   * Claude Code 啟動時會刪除太久沒更新的對話。剛還原的對話若已超過期限，就更新修改時間，
+   * 否則馬上又會被清掉；彼此的先後順序不變。回傳更新的個數。
+   */
+  async keepAlive(files) {
+    const limit = Date.now() - ((await this.cleanupDays()) - 1) * DAY;
+    const old = [];
+    for (const file of files) {
+      const st = await fsp.stat(file).catch(() => null);
+      if (st && st.mtimeMs < limit) old.push({ file, mtimeMs: st.mtimeMs });
     }
+    old.sort((a, b) => b.mtimeMs - a.mtimeMs);
+    const now = Date.now() / 1000;
+    for (const [i, { file }] of old.entries()) await fsp.utimes(file, now - i, now - i);
+    return old.length;
   }
 
   purge(entry) {
@@ -221,8 +250,9 @@ class ClaudeProvider {
     return pack(this, forms, dest, options);
   }
 
-  restoreHelp(file) {
-    return `1. 把 ${file} 和 claude_chat_migrate.py 複製到另一台機器的工作目錄。\n2. 在那個工作目錄執行：\nsh claude_chat_migrate.py unpack ${file}\n\n兩邊的工作目錄路徑不同也沒關係，工具會自動轉換。`;
+  /** 讀取並檢查打包檔。回傳的物件用完要呼叫 dispose()，介面見 docs/PROVIDER.md。 */
+  openPackage(file, options) {
+    return Package.open(this, file, options);
   }
 
   /** settings.json 中的 cleanupPeriodDays；沒有設定時為 null。 */

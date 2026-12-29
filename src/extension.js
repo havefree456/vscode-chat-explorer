@@ -3,8 +3,8 @@
 const vscode = require('vscode');
 const os = require('os');
 const path = require('path');
-const { isDir, realPath, relUnder, samePath } = require('./fsx');
-const { keyOf, walkFolders, relativeTime, fileSize } = require('./model');
+const { isDir, realPath, relUnder, samePath, mapLimit } = require('./fsx');
+const { keyOf, walkFolders, relativeTime, dateTime, fileSize } = require('./model');
 const { createProviders } = require('./providers');
 const { ChatTree, TrashTree } = require('./tree');
 const { Preview } = require('./preview');
@@ -13,6 +13,15 @@ const { toMarkdown } = require('./markdown');
 const setContext = (key, value) => vscode.commands.executeCommand('setContext', `chatExplorer.${key}`, value);
 const short = (s) => (s.length > 40 ? `${s.slice(0, 40)}…` : s);
 const describe = (convs) => (convs.length === 1 ? `「${short(convs[0].title)}」` : ` ${convs.length} 個對話`);
+
+/** 把 0～1 的進度轉成 VSCode 的進度回報。 */
+function percentTo(progress) {
+  let shown = 0;
+  return (ratio) => {
+    const percent = Math.floor(ratio * 100);
+    if (percent > shown) { progress.report({ increment: percent - shown, message: `${percent}%` }); shown = percent; }
+  };
+}
 
 class App {
   constructor(context) {
@@ -76,6 +85,7 @@ class App {
     on('refresh', () => this.refresh());
     on('find', () => this.find());
     on('pack', () => this.pack());
+    on('unpack', () => this.unpack());
     on('showAllFolders', () => this.setAllFolders(true));
     on('showChatFolders', () => this.setAllFolders(false));
     single('open', (c) => this.preview.show(c, this.provider(c)));
@@ -114,7 +124,10 @@ class App {
       ...this.context.globalState.get('recentRoots', []).map((p) => ({ path: p, note: '最近使用' })),
     ];
     const root = await this.pickFolder('選擇根目錄', '選擇或輸入資料夾路徑，會列出它底下所有的對話', known, this.root);
-    if (!root) return;
+    if (root) await this.setRoot(root);
+  }
+
+  async setRoot(root) {
     this.root = root;
     const recent = [root, ...this.context.globalState.get('recentRoots', []).filter((p) => !samePath(p, root))].slice(0, 8);
     await this.context.workspaceState.update('root', root);
@@ -162,6 +175,16 @@ class App {
     this.view.message = !available.length
       ? `找不到對話資料夾：${[...this.providers.values()].map((p) => p.projects).join('、')}。如果 Claude Code 使用其他設定目錄，請在設定 chatExplorer.claude.configDir 中指定。`
       : convs.length ? undefined : '這個根目錄底下沒有對話。';
+    this.measure().catch(() => {}); // 只影響顯示的容量，失敗時沿用對話檔本身的大小
+  }
+
+  /** 在背景計算每個對話連同附屬檔案的容量，不拖慢清單顯示。 */
+  async measure() {
+    const top = this.tree.top;
+    const convs = [...this.tree.index.values()].map((n) => n.conv).filter((c) => !c.measured);
+    if (!convs.length) return;
+    await mapLimit(convs, 4, async (c) => { c.bytes = await this.provider(c).measure(c); c.measured = true; });
+    if (this.tree.top === top) this.tree.updateSizes();
   }
 
   /** 根目錄的不同寫法：使用者選的路徑，以及解析符號連結後的路徑。 */
@@ -171,7 +194,9 @@ class App {
 
   async refreshTrash() {
     const lists = await Promise.all([...this.providers.values()].map((p) => p.listTrash()));
-    this.trash.setData(lists.flat().sort((a, b) => b.deletedAt - a.deletedAt));
+    const entries = lists.flat().sort((a, b) => b.deletedAt - a.deletedAt);
+    this.trash.setData(entries);
+    this.trashView.description = entries.length ? `${entries.length} 個 · ${fileSize(entries.reduce((a, e) => a + e.bytes, 0))}` : '';
   }
 
   // ---- 選擇資料夾 ----------------------------------------------------------
@@ -418,6 +443,11 @@ class App {
     if (!convs.length) throw new Error('這個根目錄底下沒有對話可以打包。');
     const p = await this.pickProvider([...this.providers.values()].filter((x) => convs.some((c) => c.provider === x.id)), '要打包哪個工具的對話？');
     if (!p) return;
+    const layout = await vscode.window.showQuickPick([
+      { label: '不保留資料夾結構', description: '預設', detail: '解開時，所有對話放進同一個資料夾。不含專案記憶。', keepFolders: false },
+      { label: '保留資料夾結構', detail: '解開時，對話依原本的子資料夾放回。包含專案記憶。', keepFolders: true },
+    ], { title: `打包${describe(convs)}`, placeHolder: '是否保留資料夾結構？' });
+    if (!layout) return;
     const dir = (await isDir(this.root)) ? this.root : os.homedir();
     const uri = await vscode.window.showSaveDialog({
       title: '打包所有對話', saveLabel: '打包', defaultUri: vscode.Uri.file(path.join(dir, p.archiveName())), filters: { 打包檔: ['gz'] },
@@ -432,13 +462,10 @@ class App {
         location: vscode.ProgressLocation.Notification, cancellable: true, title: `正在打包${describe(mine)}`,
       }, (progress, token) => {
         token.onCancellationRequested(() => abort.abort());
-        let shown = 0;
         return p.pack(forms, uri.fsPath, {
+          keepFolders: layout.keepFolders,
           signal: abort.signal,
-          onProgress: (ratio) => {
-            const percent = Math.floor(ratio * 100);
-            if (percent > shown) { progress.report({ increment: percent - shown, message: `${percent}%` }); shown = percent; }
-          },
+          onProgress: percentTo(progress),
         });
       });
     } catch (e) {
@@ -446,12 +473,91 @@ class App {
       throw new Error(`打包失敗：${e.message}`);
     }
     const live = mine.filter((c) => c.state === 'live').length;
-    const how = '還原方式';
     vscode.window.showInformationMessage(
-      `已打包 ${result.conversations} 個對話（${fileSize(result.size)}）到 ${uri.fsPath}。${live ? `其中 ${live} 個正在使用，只包含到目前為止的內容。` : ''}檔案含有完整的對話內容，請妥善保管。`, how,
-    ).then((a) => {
-      if (a) vscode.window.showInformationMessage('在另一台機器還原', { modal: true, detail: p.restoreHelp(path.basename(uri.fsPath)) });
+      `已打包 ${result.conversations} 個對話（${fileSize(result.size)}）到 ${uri.fsPath}。${live ? `其中 ${live} 個正在使用，只包含到目前為止的內容。` : ''}檔案含有完整的對話內容，請妥善保管。`,
+    );
+  }
+
+  /** 解開打包檔，把裡面的對話放進選擇的資料夾。 */
+  async unpack() {
+    const p = await this.pickProvider([...this.providers.values()], '這是哪個工具的打包檔？');
+    if (!p) return;
+    const uris = await vscode.window.showOpenDialog({
+      title: '解開對話打包檔', openLabel: '解開', canSelectMany: false, filters: { 打包檔: ['gz', 'tgz'] },
+      defaultUri: this.root ? vscode.Uri.file(this.root) : undefined,
     });
+    if (!uris || !uris.length) return;
+    const abort = new AbortController();
+    let pkg;
+    try {
+      pkg = await vscode.window.withProgress({
+        location: vscode.ProgressLocation.Notification, cancellable: true, title: '正在讀取並檢查打包檔',
+      }, (progress, token) => {
+        token.onCancellationRequested(() => abort.abort());
+        return p.openPackage(uris[0].fsPath, { signal: abort.signal, onProgress: percentTo(progress) });
+      });
+    } catch (e) {
+      if (abort.signal.aborted) return;
+      throw new Error(`無法解開：${e.message}`);
+    }
+    try {
+      await this.importPackage(pkg);
+    } finally {
+      await pkg.dispose();
+    }
+  }
+
+  async importPackage(pkg) {
+    const { info } = pkg;
+    const count = ` ${info.conversations} 個對話`;
+    const known = [];
+    if (this.root) known.push({ path: this.root, note: '目前的根目錄' });
+    if (info.root && await isDir(info.root)) known.push({ path: info.root, note: '打包時的根目錄' });
+    if (this.tree.top) for (const f of walkFolders(this.tree.top)) if (f.parent && !f.missing) known.push({ path: f.path, label: path.relative(this.tree.top.path, f.path) });
+    const folder = await this.pickFolder(`把${count}解開到…`, info.keepFolders ? '選擇對應原本根目錄的資料夾，對話會依原本的子資料夾放回' : '所有對話都會放進選擇的資料夾', known, this.root);
+    if (!folder) return;
+
+    const plan = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: '正在比對現有的對話' }, () => pkg.plan(folder));
+    if (plan.same === info.conversations) {
+      vscode.window.showInformationMessage(`這${count}都已經在 ${folder}，不需要解開。`);
+      return;
+    }
+    const lines = [
+      `來源：${[info.user, info.host].filter(Boolean).join('@')} 的 ${info.root}${info.createdAt ? `，${dateTime(info.createdAt)} 打包` : ''}`,
+      `解開後約 ${fileSize(info.bytes)}`,
+      '',
+      plan.create && `新增 ${plan.create} 個`,
+      plan.update && `更新 ${plan.update} 個（打包檔的內容比較新）`,
+      plan.same && `已是最新 ${plan.same} 個，不會變更`,
+      plan.clash && `重複 ${plan.clash} 個：這台機器上已有相同的對話，但內容不同、位於其他資料夾或正在使用`,
+      plan.missing.length && `\n有 ${plan.missing.length} 個子資料夾不存在，其中的對話要等資料夾建立後才能繼續，例如 ${plan.missing[0]}`,
+    ].filter((l) => l !== 0 && l !== false && l !== undefined);
+    const go = '解開';
+    const skip = '略過重複的';
+    const both = '重複的另存副本';
+    const fresh = plan.create + plan.update;
+    const buttons = plan.clash ? [...(fresh ? [skip] : []), both] : [go];
+    const answer = await vscode.window.showInformationMessage(`要把${count}解開到「${path.basename(folder) || folder}」嗎？`, { modal: true, detail: lines.join('\n') }, ...buttons);
+    if (!answer) return;
+
+    let r;
+    try {
+      r = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: '正在解開對話' }, (progress) =>
+        pkg.apply({ copyClashes: answer === both, onProgress: percentTo(progress) }));
+    } catch (e) {
+      throw new Error(`解開到一半失敗：${e.message}。已經解開的對話會保留，排除問題後可以重新執行。`);
+    } finally {
+      if (this.root) await this.refresh();
+    }
+    if (!this.root) await this.setRoot(folder);
+    const node = r.files.map((f) => this.tree.index.get(keyOf({ provider: pkg.provider.id, file: f }))).find(Boolean);
+    if (node) this.revealConv(node.conv);
+    const parts = [r.created && `新增 ${r.created} 個`, r.updated && `更新 ${r.updated} 個`, r.copied && `另存副本 ${r.copied} 個`, r.skipped && `略過 ${r.skipped} 個`].filter(Boolean);
+    const notes = [
+      r.keptMemory && `${r.keptMemory} 個專案記憶檔與現有的不同，已保留現有的。`,
+      r.refreshed && `其中 ${r.refreshed} 個很久沒更新，已更新時間以免被 Claude Code 自動清除。`,
+    ].filter(Boolean);
+    vscode.window.showInformationMessage(`已解開到 ${folder}：${parts.join('、')}。${notes.join('')}`);
   }
 
   terminal(name, cwd, command) {
