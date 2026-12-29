@@ -4,7 +4,7 @@ const vscode = require('vscode');
 const os = require('os');
 const path = require('path');
 const { isDir, realPath, relUnder, samePath } = require('./fsx');
-const { keyOf, walkFolders } = require('./model');
+const { keyOf, walkFolders, relativeTime } = require('./model');
 const { createProviders } = require('./providers');
 const { ChatTree, TrashTree } = require('./tree');
 const { Preview } = require('./preview');
@@ -74,6 +74,7 @@ class App {
 
     on('selectRoot', () => this.selectRoot());
     on('refresh', () => this.refresh());
+    on('find', () => this.find());
     on('showAllFolders', () => this.setAllFolders(true));
     on('showChatFolders', () => this.setAllFolders(false));
     single('open', (c) => this.preview.show(c, this.provider(c)));
@@ -260,7 +261,7 @@ class App {
             done.push({ conv, result: await fn(this.provider(conv), conv, force) });
           } catch (e) {
             if (e.code === 'MAYBE_LIVE') unsure.push(conv);
-            else failed.push(`${short(conv.title)}」${e.message}`);
+            else failed.push(`${short(conv.title)}」：${e.message}`);
           }
         }
       });
@@ -314,6 +315,23 @@ class App {
   }
 
   // ---- 其他操作 ------------------------------------------------------------
+
+  /** 搜尋所有對話。樹狀檢視內建的篩選找不到收合資料夾裡的項目。 */
+  async find() {
+    const nodes = [...this.tree.index.values()].sort((a, b) => b.conv.updatedAt - a.conv.updatedAt);
+    const items = nodes.map((node) => {
+      const { title, firstPrompt, updatedAt } = node.conv;
+      const folder = path.relative(this.tree.top.path, node.parent.path) || node.parent.name;
+      const prompt = firstPrompt.replace(/\s+/g, ' ').trim().slice(0, 200);
+      return { label: title, description: `${folder} · ${relativeTime(updatedAt)}`, detail: prompt === title ? undefined : prompt, node };
+    });
+    const pick = await vscode.window.showQuickPick(items, {
+      title: '尋找對話', placeHolder: '輸入標題、資料夾或第一個問題', matchOnDescription: true, matchOnDetail: true,
+    });
+    if (!pick) return;
+    this.revealConv(pick.node.conv);
+    await this.preview.show(pick.node.conv, this.provider(pick.node.conv));
+  }
 
   async rename(conv) {
     const title = await vscode.window.showInputBox({

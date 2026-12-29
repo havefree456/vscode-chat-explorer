@@ -40,6 +40,7 @@
     "commands": [
       { "command": "chatExplorer.selectRoot", "title": "選擇根目錄…", "category": "對話總管", "icon": "$(root-folder-opened)" },
       { "command": "chatExplorer.refresh", "title": "重新整理", "category": "對話總管", "icon": "$(refresh)" },
+      { "command": "chatExplorer.find", "title": "尋找對話…", "category": "對話總管", "icon": "$(search)" },
       { "command": "chatExplorer.showAllFolders", "title": "顯示所有資料夾", "category": "對話總管", "icon": "$(folder)" },
       { "command": "chatExplorer.showChatFolders", "title": "只顯示有對話的資料夾", "category": "對話總管", "icon": "$(folder-active)" },
       { "command": "chatExplorer.open", "title": "預覽對話", "category": "對話總管", "icon": "$(open-preview)" },
@@ -60,6 +61,7 @@
       { "command": "chatExplorer.emptyTrash", "title": "清空垃圾桶", "category": "對話總管", "icon": "$(clear-all)" }
     ],
     "keybindings": [
+      { "command": "chatExplorer.find", "key": "ctrl+f", "mac": "cmd+f", "when": "focusedView == chatExplorer.tree && !inputFocus && chatExplorer.hasRoot" },
       { "command": "chatExplorer.cut", "key": "ctrl+x", "mac": "cmd+x", "when": "focusedView == chatExplorer.tree && !inputFocus" },
       { "command": "chatExplorer.copy", "key": "ctrl+c", "mac": "cmd+c", "when": "focusedView == chatExplorer.tree && !inputFocus" },
       { "command": "chatExplorer.paste", "key": "ctrl+v", "mac": "cmd+v", "when": "focusedView == chatExplorer.tree && !inputFocus && chatExplorer.canPaste" },
@@ -68,6 +70,7 @@
     ],
     "menus": {
       "commandPalette": [
+        { "command": "chatExplorer.find", "when": "chatExplorer.hasRoot" },
         { "command": "chatExplorer.showAllFolders", "when": "chatExplorer.hasRoot && !chatExplorer.allFolders" },
         { "command": "chatExplorer.showChatFolders", "when": "chatExplorer.hasRoot && chatExplorer.allFolders" },
         { "command": "chatExplorer.open", "when": "false" },
@@ -88,6 +91,7 @@
       ],
       "view/title": [
         { "command": "chatExplorer.selectRoot", "when": "view == chatExplorer.tree", "group": "navigation@1" },
+        { "command": "chatExplorer.find", "when": "view == chatExplorer.tree && chatExplorer.hasRoot", "group": "navigation@1" },
         { "command": "chatExplorer.showAllFolders", "when": "view == chatExplorer.tree && chatExplorer.hasRoot && !chatExplorer.allFolders", "group": "navigation@2" },
         { "command": "chatExplorer.showChatFolders", "when": "view == chatExplorer.tree && chatExplorer.hasRoot && chatExplorer.allFolders", "group": "navigation@2" },
         { "command": "chatExplorer.refresh", "when": "view == chatExplorer.tree", "group": "navigation@3" },
