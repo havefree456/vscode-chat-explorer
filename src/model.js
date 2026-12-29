@@ -70,6 +70,17 @@ function relativeTime(ts, now = Date.now()) {
   return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
 }
 
+const DAY = 86400e3;
+const SOON_DAYS = 7;
+
+/** 對話離自動清除還有幾天（無條件進位）；0 代表已到期，下次清理時就會刪除。沒有期限時為 null。 */
+const daysLeft = (conv, now = Date.now()) => (conv.expiresAt ? Math.max(0, Math.ceil((conv.expiresAt - now) / DAY)) : null);
+
+function expiresSoon(conv, now) {
+  const d = daysLeft(conv, now);
+  return d !== null && d <= SOON_DAYS;
+}
+
 const pad = (n) => String(n).padStart(2, '0');
 function dateTime(ts) {
   const d = new Date(ts);
@@ -83,4 +94,4 @@ function fileSize(n) {
   return `${(n / 1024 ** 3).toFixed(2)} GB`;
 }
 
-module.exports = { keyOf, buildTree, childFolder, sortedFolders, sumBytes, walkFolders, relativeTime, dateTime, fileSize };
+module.exports = { SOON_DAYS, daysLeft, expiresSoon, keyOf, buildTree, childFolder, sortedFolders, sumBytes, walkFolders, relativeTime, dateTime, fileSize };

@@ -118,3 +118,26 @@ test('打包：沒有對話、取消或失敗時不留下檔案，也不破壞�
   assert.deepEqual(fs.readdirSync(path.dirname(dest)), ['z.tar.gz']);
   assert.equal(fs.readFileSync(dest, 'utf8'), 'old');
 });
+
+test('只打包選取的對話：不含記憶與其他對話的輸入歷史', async (t) => {
+  const l = lab(t);
+  const a = path.join(l.root, 'a');
+  const one = l.chat(a, id(1));
+  l.chat(a, id(2));
+  const three = l.chat(l.root, id(3));
+  put(path.join(l.cfg, 'projects', encode(a), 'memory', 'MEMORY.md'), 'm');
+  put(path.join(l.cfg, 'projects', encode(a), id(1), 'tool-results', 'r.txt'), 'r');
+  put(path.join(l.cfg, 'file-history', id(2), 'x@v1'), 'no');
+  put(path.join(l.cfg, 'history.jsonl'), [1, 2].map((n) => `${JSON.stringify({ display: `第${n}`, project: a, sessionId: id(n) })}\n`).join(''));
+  for (const keepFolders of [true, false]) {
+    const dest = path.join(l.base, `s${keepFolders}.tar.gz`);
+    const r = await l.provider.pack([l.root], dest, { keepFolders, only: new Set([one, three]) });
+    assert.equal(r.conversations, 2);
+    const { manifest, history } = extract(l.base, dest);
+    const at = encode(keepFolders ? a : l.root);
+    assert.deepEqual(Object.keys(manifest.files).sort(), [`projects/${at}/${id(1)}.jsonl`, `projects/${at}/${id(1)}/tool-results/r.txt`, `projects/${encode(l.root)}/${id(3)}.jsonl`].sort());
+    assert.match(history, /第1/);
+    assert.doesNotMatch(history, /第2/);
+  }
+  await assert.rejects(l.provider.pack([l.root], path.join(l.base, 'none.tar.gz'), { only: new Set() }), /沒有對話/);
+});

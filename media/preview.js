@@ -29,6 +29,47 @@
 
   const USER = { prompt: '你', command: '指令', output: '指令輸出', notice: '系統通知', summary: '壓縮摘要' };
 
+  // ---- 標示搜尋字詞 ----
+
+  let terms = [];
+
+  /** 找出 root 底下所有符合的文字範圍。 */
+  function find(root) {
+    const ranges = [];
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode() && ranges.length < 5000) {
+      const text = walker.currentNode.data.toLowerCase();
+      for (const t of terms) {
+        for (let i = text.indexOf(t); i !== -1; i = text.indexOf(t, i + t.length)) {
+          const r = new Range();
+          r.setStart(walker.currentNode, i);
+          r.setEnd(walker.currentNode, Math.min(i + t.length, walker.currentNode.length));
+          ranges.push(r);
+        }
+      }
+    }
+    return ranges;
+  }
+
+  function highlight() {
+    if (terms.length) CSS.highlights.set('match', new Highlight(...find(main)));
+    else CSS.highlights.delete('match');
+  }
+
+  function focus(m) {
+    terms = m.terms.map((t) => t.toLowerCase());
+    highlight();
+    const section = document.getElementById(`e${m.index}`);
+    if (!section) return;
+    const target = (m.part !== undefined && section.children[m.part + 1]) || section;
+    for (const d of [target, ...target.querySelectorAll('details')]) if (d.tagName === 'DETAILS') d.open = true;
+    const [first] = find(target);
+    const pre = first && first.startContainer.parentElement.closest('pre');
+    if (pre) pre.scrollTop += first.getBoundingClientRect().top - pre.getBoundingClientRect().top - 60;
+    const top = (first || target).getBoundingClientRect().top;
+    window.scrollBy(0, top - header.offsetHeight - 80);
+  }
+
   function part(p) {
     if (p.type === 'text') {
       const n = prose(p.text, p.html);
@@ -47,6 +88,7 @@
   function entry(e) {
     if (e.role === 'divider') return el('div', 'divider', e.text);
     const n = el('section', e.role === 'user' ? `user ${e.kind}` : 'assistant');
+    n.id = `e${e.index}`;
     const head = el('div', 'who');
     head.append(el('span', 'name', e.role === 'user' ? USER[e.kind] : '助理'), el('time', '', e.time));
     n.append(head);
@@ -86,6 +128,7 @@
     if (m.first && !m.items.length) frag.append(el('p', 'status', '這個對話沒有可顯示的內容。'));
     for (const e of m.items) frag.append(entry(e));
     main.prepend(frag);
+    if (terms.length) highlight();
     // 首次顯示捲到最新內容；載入較早的內容時維持原本的閱讀位置
     if (m.first) window.scrollTo(0, document.body.scrollHeight);
     else window.scrollBy(0, document.body.scrollHeight - height);
@@ -94,10 +137,13 @@
   window.addEventListener('message', ({ data: m }) => {
     if (m.type === 'loading') {
       header.hidden = true;
+      terms = [];
+      highlight();
       main.replaceChildren(el('p', 'status', `正在讀取「${m.title}」…`));
     } else if (m.type === 'error') main.replaceChildren(el('p', 'status error', m.text));
     else if (m.type === 'header') renderHeader(m);
     else if (m.type === 'entries') renderEntries(m);
+    else if (m.type === 'focus') focus(m);
   });
   vscode.postMessage({ type: 'ready' });
 })();

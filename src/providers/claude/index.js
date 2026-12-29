@@ -9,7 +9,9 @@ const { Trash } = require('../../trash');
 const { UUID, MAX_NAME, resolveClaudeDir, encode, matchesName } = require('./paths');
 const { Scanner } = require('./scan');
 const { loadLive } = require('./live');
-const { readTranscript } = require('./transcript');
+const { readTranscript, mayContain } = require('./transcript');
+const { readRetention, writeRetention } = require('./retention');
+const { searchEntries } = require('../../search');
 const { makeRewriter, copyTree } = require('./transfer');
 const { pack, archiveName } = require('./pack');
 const { Package } = require('./unpack');
@@ -17,7 +19,7 @@ const { Package } = require('./unpack');
 const DAY = 24 * 60 * 60 * 1000;
 
 class ClaudeProvider {
-  /** @param {{ configDir?: string, command?: string }} options */
+  /** @param {{ configDir?: string, command?: string, managedDir?: string }} options managedDir 供測試使用 */
   constructor(options = {}) {
     this.id = 'claude';
     this.label = 'Claude Code';
@@ -25,6 +27,7 @@ class ClaudeProvider {
     this.command = (options.command || '').trim() || 'claude';
     this.projects = path.join(this.dir, 'projects');
     this.scanner = new Scanner(this.dir);
+    this.managedDir = options.managedDir;
     this.sizes = new Map();
     this.trashBin = new Trash(path.join(this.dir, 'chat-explorer-trash'));
   }
@@ -34,11 +37,11 @@ class ClaudeProvider {
   }
 
   async scan(roots) {
-    const [rows, live] = await Promise.all([this.scanner.scan(roots), loadLive(this.dir)]);
+    const [rows, live, keep] = await Promise.all([this.scanner.scan(roots), loadLive(this.dir), this.retention()]);
     return rows.map((r) => {
       const c = this.sizes.get(r.file);
       const measured = !!c && c.size === r.size && c.mtimeMs === r.mtimeMs;
-      return { ...r, provider: this.id, state: live(r.id, r.mtimeMs), bytes: measured ? c.bytes : r.size, measured };
+      return { ...r, provider: this.id, state: live(r.id, r.mtimeMs), bytes: measured ? c.bytes : r.size, measured, expiresAt: keep.source === 'invalid' ? null : r.mtimeMs + keep.days * DAY };
     });
   }
 
@@ -64,6 +67,21 @@ class ClaudeProvider {
 
   read(conv, options) {
     return readTranscript(conv.file, options);
+  }
+
+  /** 搜尋對話內容，回傳 { total, matches }，不符合時為 null。 */
+  async search(conv, terms) {
+    if (!terms.length || !(await mayContain(conv.file, terms))) return null;
+    return searchEntries((await readTranscript(conv.file, { limit: Infinity })).entries, terms);
+  }
+
+  /** 自動清除的保留期限，見 retention.js。 */
+  retention() {
+    return readRetention(this.dir, this.managedDir);
+  }
+
+  setRetention(days) {
+    return writeRetention(this.dir, days);
   }
 
   resumeCommand(conv) {
@@ -225,7 +243,7 @@ class ClaudeProvider {
    * 否則馬上又會被清掉；彼此的先後順序不變。回傳更新的個數。
    */
   async keepAlive(files) {
-    const limit = Date.now() - ((await this.cleanupDays()) - 1) * DAY;
+    const limit = Date.now() - ((await this.retention()).days - 1) * DAY;
     const old = [];
     for (const file of files) {
       const st = await fsp.stat(file).catch(() => null);
@@ -253,20 +271,6 @@ class ClaudeProvider {
   /** 讀取並檢查打包檔。回傳的物件用完要呼叫 dispose()，介面見 docs/PROVIDER.md。 */
   openPackage(file, options) {
     return Package.open(this, file, options);
-  }
-
-  /** settings.json 中的 cleanupPeriodDays；沒有設定時為 null。 */
-  async cleanupSetting() {
-    try {
-      const v = JSON.parse(await fsp.readFile(path.join(this.dir, 'settings.json'), 'utf8')).cleanupPeriodDays;
-      return typeof v === 'number' ? v : null;
-    } catch {
-      return null;
-    }
-  }
-
-  async cleanupDays() {
-    return (await this.cleanupSetting()) ?? 30;
   }
 }
 

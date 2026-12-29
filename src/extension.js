@@ -4,9 +4,10 @@ const vscode = require('vscode');
 const os = require('os');
 const path = require('path');
 const { isDir, realPath, relUnder, samePath, mapLimit } = require('./fsx');
-const { keyOf, walkFolders, relativeTime, dateTime, fileSize } = require('./model');
+const { SOON_DAYS, daysLeft, keyOf, walkFolders, relativeTime, dateTime, fileSize } = require('./model');
 const { createProviders } = require('./providers');
-const { ChatTree, TrashTree } = require('./tree');
+const { parseQuery } = require('./search');
+const { ChatTree, SearchTree, TrashTree } = require('./tree');
 const { Preview } = require('./preview');
 const { toMarkdown } = require('./markdown');
 
@@ -33,17 +34,19 @@ class App {
 
     this.tree = new ChatTree((nodes, folder) => this.dropped(nodes, folder));
     this.trash = new TrashTree();
+    this.results = new SearchTree();
     this.view = vscode.window.createTreeView('chatExplorer.tree', {
       treeDataProvider: this.tree, dragAndDropController: this.tree, canSelectMany: true, showCollapseAll: true,
     });
     this.trashView = vscode.window.createTreeView('chatExplorer.trash', { treeDataProvider: this.trash, canSelectMany: true });
+    this.searchView = vscode.window.createTreeView('chatExplorer.search', { treeDataProvider: this.results, canSelectMany: true, showCollapseAll: true });
     this.preview = new Preview(context.extensionUri, (action, conv) => this.previewAction(action, conv));
     this.loadProviders();
     setContext('hasRoot', !!this.root);
 
     const auto = () => { if (this.view.visible && Date.now() - this.lastRefresh > 3000) this.refresh(); };
     context.subscriptions.push(
-      this.view, this.trashView,
+      this.view, this.trashView, this.searchView,
       this.view.onDidChangeVisibility(auto),
       this.trashView.onDidChangeVisibility(() => this.refreshTrash()),
       vscode.window.onDidChangeWindowState((s) => { if (s.focused) auto(); }),
@@ -78,13 +81,19 @@ class App {
     const convs = (node, all) => nodes(node, all).filter((n) => n.type === 'conv').map((n) => n.conv);
     const each = (name, fn) => on(name, (node, all) => { const c = convs(node, all); return c.length ? fn(c) : undefined; });
     const single = (name, fn) => on(name, (node) => { const c = convs(node); return c.length ? fn(c[0]) : undefined; });
-    const folderOf = (node) => { const n = node || this.view.selection[0]; return !n ? this.tree.top : n.type === 'conv' ? n.parent : n; };
+    const folderOf = (node) => { const n = node || this.view.selection[0]; return !n || n.type === 'notice' ? this.tree.top : n.type === 'conv' ? n.parent : n; };
     const entries = (node, all) => (Array.isArray(all) && all.length ? all : node ? [node] : this.trashView.selection);
 
     on('selectRoot', () => this.selectRoot());
     on('refresh', () => this.refresh());
     on('find', () => this.find());
+    on('search', () => this.search());
+    on('clearSearch', () => this.clearSearch());
+    on('openMatch', ({ match, parent }) => this.preview.show(parent.conv, this.provider(parent.conv), { index: match.index, part: match.part, terms: this.terms }));
+    on('retention', () => this.setRetention());
     on('pack', () => this.pack());
+    each('packSelected', (c) => this.pack({ convs: c }));
+    on('packFolder', (node) => this.pack({ folder: folderOf(node) }));
     on('unpack', () => this.unpack());
     on('showAllFolders', () => this.setAllFolders(true));
     on('showChatFolders', () => this.setAllFolders(false));
@@ -171,6 +180,7 @@ class App {
     const convs = (await Promise.all(available.map((p) => p.scan(forms)))).flat();
     if (root !== this.root) return; // 掃描期間換了根目錄，下一輪會重掃
     await this.tree.setData(root, forms, convs);
+    this.results.sync(this.tree.index);
     this.view.description = root;
     this.view.message = !available.length
       ? `找不到對話資料夾：${[...this.providers.values()].map((p) => p.projects).join('、')}。如果 Claude Code 使用其他設定目錄，請在設定 chatExplorer.claude.configDir 中指定。`
@@ -347,7 +357,7 @@ class App {
 
   // ---- 其他操作 ------------------------------------------------------------
 
-  /** 搜尋所有對話。樹狀檢視內建的篩選找不到收合資料夾裡的項目。 */
+  /** 依標題尋找對話；也可以直接轉為搜尋內容。樹狀檢視內建的篩選找不到收合資料夾裡的項目。 */
   async find() {
     const nodes = [...this.tree.index.values()].sort((a, b) => b.conv.updatedAt - a.conv.updatedAt);
     const items = nodes.map((node) => {
@@ -356,12 +366,103 @@ class App {
       const prompt = firstPrompt.replace(/\s+/g, ' ').trim().slice(0, 200);
       return { label: title, description: `${folder} · ${relativeTime(updatedAt)}`, detail: prompt === title ? undefined : prompt, node };
     });
-    const pick = await vscode.window.showQuickPick(items, {
-      title: '尋找對話', placeHolder: '輸入標題、資料夾或第一個問題', matchOnDescription: true, matchOnDetail: true,
+    const content = (query) => ({ label: '$(search) 搜尋對話內容', description: query, alwaysShow: true, query });
+    const pick = await new Promise((resolve) => {
+      const qp = vscode.window.createQuickPick();
+      Object.assign(qp, {
+        title: '尋找對話', placeholder: '輸入標題、資料夾或第一個問題；選最後一項可搜尋整份內容', matchOnDescription: true, matchOnDetail: true, items: [...items, content('')],
+      });
+      qp.onDidChangeValue((v) => { qp.items = [...items, content(v.trim())]; });
+      qp.onDidAccept(() => { resolve(qp.selectedItems[0] || qp.activeItems[0]); qp.hide(); });
+      qp.onDidHide(() => { resolve(undefined); qp.dispose(); });
+      qp.show();
     });
     if (!pick) return;
+    if (!pick.node) {
+      await this.search(pick.query);
+      return;
+    }
     this.revealConv(pick.node.conv);
     await this.preview.show(pick.node.conv, this.provider(pick.node.conv));
+  }
+
+  /** 搜尋根目錄底下所有對話的內容，結果顯示在「搜尋結果」檢視。 */
+  async search(query) {
+    if (!this.root) return;
+    const text = query || await vscode.window.showInputBox({
+      title: '搜尋對話內容', value: this.query || '', placeHolder: '例如 FMA 捨入', prompt: '以空白分隔的字詞都要出現；用雙引號括住可搜尋完整片語',
+    });
+    const terms = parseQuery(text || '');
+    if (!terms.length) return;
+    if (this.searching) this.searching.abort();
+    const abort = new AbortController();
+    this.searching = abort;
+    this.query = text;
+    this.terms = terms;
+    this.results.clear();
+    await setContext('hasSearch', true);
+    await vscode.commands.executeCommand('chatExplorer.search.focus');
+    this.searchView.description = text;
+    const nodes = [...this.tree.index.values()].sort((a, b) => b.conv.updatedAt - a.conv.updatedAt);
+    let done = 0;
+    let failed = 0;
+    await vscode.window.withProgress({ location: { viewId: 'chatExplorer.search' } }, () => mapLimit(nodes, 4, async (n) => {
+      if (abort.signal.aborted) return;
+      const hit = await this.provider(n.conv).search(n.conv, terms).catch(() => { failed++; return null; });
+      if (abort.signal.aborted) return;
+      if (hit) this.results.add(n.conv, n.parent.path, hit);
+      this.searchView.message = `正在搜尋… ${++done}/${nodes.length}`;
+    }));
+    if (abort.signal.aborted) return;
+    const found = this.results.nodes.length;
+    this.searchView.message = [
+      found ? `${found} 個對話符合` : `找不到包含「${terms.join('」與「')}」的對話`,
+      failed && `${failed} 個對話無法讀取`,
+    ].filter(Boolean).join('，');
+  }
+
+  clearSearch() {
+    if (this.searching) this.searching.abort();
+    this.results.clear();
+    return setContext('hasSearch', false);
+  }
+
+  /** 調整 Claude Code 自動清除對話的期限。 */
+  async setRetention() {
+    const p = await this.pickProvider([...this.providers.values()], '要設定哪個工具的保留期限？');
+    if (!p) return;
+    const now = await p.retention();
+    if (now.source === 'managed') {
+      vscode.window.showWarningMessage(`保留期限由系統管理者設定為 ${now.days} 天（${now.file}），無法在這裡更改。要保留的對話可以先打包備份。`);
+      return;
+    }
+    const custom = { label: '自訂天數…', days: 0 };
+    const pick = await vscode.window.showQuickPick([
+      { label: '90 天', days: 90 }, { label: '1 年', description: '365 天', days: 365 }, { label: '10 年', description: '3650 天，幾乎等於不清除', days: 3650 }, custom,
+    ], {
+      title: '設定對話保留期限',
+      placeHolder: now.source === 'invalid' ? '目前的設定有誤，Claude Code 會暫停清除' : `目前超過 ${now.days} 天沒有更新的對話會被自動刪除`,
+    });
+    if (!pick) return;
+    let { days } = pick;
+    if (pick === custom) {
+      const v = await vscode.window.showInputBox({
+        title: '保留天數', value: String(now.days), validateInput: (x) => (/^[1-9]\d{0,5}$/.test(x.trim()) ? undefined : '請輸入 1 以上的整數'),
+      });
+      if (v === undefined) return;
+      days = Number(v);
+    }
+    // 縮短期限會讓更多對話被刪除，先說明影響
+    const shift = (days - now.days) * 86400e3;
+    const lost = [...this.tree.index.values()].filter(({ conv: c }) => c.provider === p.id && c.expiresAt && daysLeft({ expiresAt: c.expiresAt + shift }) === 0);
+    if (days < now.days && lost.length) {
+      const yes = '仍要縮短';
+      const a = await vscode.window.showWarningMessage(`縮短為 ${days} 天後，${lost.length} 個對話會被刪除`, { modal: true, detail: 'Claude Code 下次清理時會直接刪除，無法從垃圾桶還原。其他根目錄底下的對話也適用同樣的期限。' }, yes);
+      if (a !== yes) return;
+    }
+    await p.setRetention(days);
+    await this.refresh();
+    vscode.window.showInformationMessage(`保留期限已設為 ${days} 天，適用於所有資料夾的對話。已經開著的 Claude Code 請重新啟動，以確保套用。`);
   }
 
   async rename(conv) {
@@ -435,26 +536,40 @@ class App {
     return pick && pick.provider;
   }
 
-  /** 把根目錄底下所有對話打包成一個檔案。 */
-  async pack() {
+  /**
+   * 打包成一個檔案。省略參數時打包整個根目錄；folder 只打包某個資料夾（含子資料夾），
+   * convs 只打包指定的對話。
+   */
+  async pack({ folder, convs: chosen } = {}) {
     if (!this.root) return;
-    await this.refresh();
-    const convs = [...this.tree.index.values()].map((n) => n.conv);
-    if (!convs.length) throw new Error('這個根目錄底下沒有對話可以打包。');
+    let convs = chosen;
+    let forms = await this.rootForms();
+    if (!convs) {
+      await this.refresh();
+      const rel = folder ? path.relative(this.tree.top.path, folder.path) : '';
+      forms = [...new Set(forms.map((f) => path.join(f, rel)))];
+      convs = [...this.tree.index.values()].map((n) => n.conv).filter((c) => forms.some((f) => relUnder(f, c.folder) !== null));
+    }
+    if (!convs.length) throw new Error('沒有對話可以打包。');
     const p = await this.pickProvider([...this.providers.values()].filter((x) => convs.some((c) => c.provider === x.id)), '要打包哪個工具的對話？');
     if (!p) return;
-    const layout = await vscode.window.showQuickPick([
-      { label: '不保留資料夾結構', description: '預設', detail: '解開時，所有對話放進同一個資料夾。不含專案記憶。', keepFolders: false },
-      { label: '保留資料夾結構', detail: '解開時，對話依原本的子資料夾放回。包含專案記憶。', keepFolders: true },
-    ], { title: `打包${describe(convs)}`, placeHolder: '是否保留資料夾結構？' });
-    if (!layout) return;
+    const mine = convs.filter((c) => c.provider === p.id);
+    let keepFolders = false;
+    // 選取的對話都在同一個資料夾時，沒有結構可言，不必詢問
+    if (!chosen || new Set(mine.map((c) => c.folder)).size > 1) {
+      const memory = chosen ? '' : '包含專案記憶。';
+      const layout = await vscode.window.showQuickPick([
+        { label: '不保留資料夾結構', description: '預設', detail: `解開時，所有對話放進同一個資料夾。${memory && '不含專案記憶。'}`, keepFolders: false },
+        { label: '保留資料夾結構', detail: `解開時，對話依原本的子資料夾放回。${memory}`, keepFolders: true },
+      ], { title: `打包${describe(mine)}`, placeHolder: '是否保留資料夾結構？' });
+      if (!layout) return;
+      ({ keepFolders } = layout);
+    }
     const dir = (await isDir(this.root)) ? this.root : os.homedir();
     const uri = await vscode.window.showSaveDialog({
-      title: '打包所有對話', saveLabel: '打包', defaultUri: vscode.Uri.file(path.join(dir, p.archiveName())), filters: { 打包檔: ['gz'] },
+      title: `打包${describe(mine)}`, saveLabel: '打包', defaultUri: vscode.Uri.file(path.join(dir, p.archiveName())), filters: { 打包檔: ['gz'] },
     });
     if (!uri) return;
-    const mine = convs.filter((c) => c.provider === p.id);
-    const forms = await this.rootForms();
     const abort = new AbortController();
     let result;
     try {
@@ -463,7 +578,8 @@ class App {
       }, (progress, token) => {
         token.onCancellationRequested(() => abort.abort());
         return p.pack(forms, uri.fsPath, {
-          keepFolders: layout.keepFolders,
+          keepFolders,
+          only: chosen && new Set(mine.map((c) => c.file)),
           signal: abort.signal,
           onProgress: percentTo(progress),
         });

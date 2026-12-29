@@ -133,4 +133,24 @@ async function readTranscript(file, { limit = 20000 } = {}) {
   return { entries, models: [...models] };
 }
 
-module.exports = { userText, readTranscript };
+const CASED = /(?=[^\x00-\x7f])\p{L}/u;
+
+/**
+ * 快速判斷對話是否可能包含所有字詞，避免完整解析不相關的大檔案。
+ * 可能誤判為有（例如字詞只出現在欄位名稱中），但不會漏掉。
+ */
+async function mayContain(file, terms) {
+  // 逐位元組比對只能忽略 ASCII 的大小寫；字詞含其他有大小寫之分的字母（例如 É）時不做篩選
+  if (terms.some((t) => [...t].some((c) => CASED.test(c) && c.toLowerCase() !== c.toUpperCase()))) return true;
+  const fold = (buf) => buf.toString('latin1').toLowerCase();
+  let left = terms.map((t) => fold(Buffer.from(JSON.stringify(t).slice(1, -1), 'utf8')));
+  for await (const { buf } of readLines(file)) {
+    if (!buf.includes('"type":"user"') && !buf.includes('"type":"assistant"')) continue;
+    const row = fold(buf);
+    left = left.filter((t) => !row.includes(t));
+    if (!left.length) return true;
+  }
+  return false;
+}
+
+module.exports = { userText, readTranscript, mayContain };

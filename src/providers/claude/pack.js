@@ -74,10 +74,11 @@ async function completeSize(fh, size) {
 }
 
 /**
- * 保留資料夾結構：每個專案資料夾原樣收入，連同專案記憶。
+ * 保留資料夾結構：每個專案資料夾原樣收入，連同專案記憶。partial 代表只打包選取的對話，
+ * 這時只收對話本身。
  * 回傳 { projects, ids, total, steps }；steps 依序執行，各回傳要收入的 [封存內的相對路徑, 實際路徑]。
  */
-async function keepLayout({ scanner }, forms, convs) {
+async function keepLayout({ scanner }, forms, convs, partial) {
   const projects = [];
   const ids = new Set();
   const entries = [];
@@ -91,7 +92,10 @@ async function keepLayout({ scanner }, forms, convs) {
     // 同一個專案資料夾中，若有對話屬於根目錄以外的資料夾，就不收
     const selected = new Set(list.map((c) => c.id));
     const outside = new Set((await scanner.project(name)).map((r) => r.id).filter((id) => !selected.has(id)));
-    const files = (await walk(pdir)).filter((rel) => !outside.has(rel.split('/')[0].replace(/\.jsonl$/, '')));
+    const files = (await walk(pdir)).filter((rel) => {
+      const id = rel.split('/')[0].replace(/\.jsonl$/, '');
+      return partial ? selected.has(id) : !outside.has(id);
+    });
     const own = new Set();
     let bytes = 0;
     for (const rel of files) {
@@ -161,12 +165,13 @@ async function flatLayout({ scanner }, forms, convs) {
  * @param {{ dir: string, scanner: import('./scan').Scanner }} provider
  * @param {string[]} forms 根目錄的不同寫法（原路徑、解析符號連結後的路徑）
  * @param {string} dest 輸出檔案
+ * @param {{ keepFolders?: boolean, only?: Set<string> }} options only 是要打包的對話檔路徑，省略時打包全部
  */
-async function pack(provider, forms, dest, { keepFolders = false, onProgress = () => {}, signal } = {}) {
+async function pack(provider, forms, dest, { keepFolders = false, only, onProgress = () => {}, signal } = {}) {
   const { dir, scanner } = provider;
-  const convs = await scanner.scan(forms);
-  if (!convs.length) throw new Error('這個根目錄底下沒有對話可以打包。');
-  const { projects, ids, total, steps } = await (keepFolders ? keepLayout : flatLayout)(provider, forms, convs);
+  const convs = (await scanner.scan(forms)).filter((c) => !only || only.has(c.file));
+  if (!convs.length) throw new Error('沒有對話可以打包。');
+  const { projects, ids, total, steps } = await (keepFolders ? keepLayout : flatLayout)(provider, forms, convs, !!only);
 
   // ---- 其他相關資料 ----
   const entries = [];
@@ -196,6 +201,7 @@ async function pack(provider, forms, dest, { keepFolders = false, onProgress = (
     let o;
     try { o = JSON.parse(line); } catch { continue; }
     if (!o || typeof o.project !== 'string' || !forms.some((f) => relUnder(f, o.project) !== null)) continue;
+    if (only && !ids.has(o.sessionId)) continue;
     collect(line);
     history.push(keepFolders || o.project === projects[0].path ? line : JSON.stringify({ ...o, project: projects[0].path }));
   }
@@ -273,6 +279,7 @@ async function pack(provider, forms, dest, { keepFolders = false, onProgress = (
     const historySha = yield* addData('history.jsonl', history.map((l) => `${l}\n`).join(''));
     const globalSha = yield* addData('global-projects.json', '{}');
     const [logical, real = logical] = forms;
+    const retention = await provider.retention();
     const newest = convs.reduce((a, b) => (b.updatedAt > a.updatedAt ? b : a));
     yield* addData('manifest.json', JSON.stringify({
       format: TOP,
@@ -290,7 +297,7 @@ async function pack(provider, forms, dest, { keepFolders = false, onProgress = (
         home: os.homedir(),
         claude_dir: dir,
         claude_version: newest.version || null,
-        cleanup_period_days: await provider.cleanupSetting(),
+        cleanup_period_days: retention.source === 'default' ? null : retention.days,
       },
       projects,
       extras,

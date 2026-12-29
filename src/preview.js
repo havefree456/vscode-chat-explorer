@@ -26,9 +26,18 @@ class Preview {
     this.load = 0;
   }
 
-  async show(conv, provider) {
+  /** @param {{ index: number, part?: number, terms: string[] }} [target] 開啟後要捲到的段落與要標示的字詞 */
+  async show(conv, provider, target) {
+    const old = this.conv;
     this.conv = conv;
+    // 在同一份對話的搜尋結果之間切換時，不重新讀取
+    if (target && this.panel && this.entries && old && old.id === conv.id && old.provider === conv.provider && old.mtimeMs === conv.mtimeMs) {
+      this.panel.reveal(undefined, true);
+      await this.focus(target);
+      return;
+    }
     const load = ++this.load;
+    this.entries = null;
     if (!this.panel) this.create();
     this.panel.title = conv.title.length > 40 ? `${conv.title.slice(0, 40)}…` : conv.title;
     this.panel.reveal(undefined, true);
@@ -45,7 +54,15 @@ class Preview {
     this.start = data.entries.length;
     this.models = data.models;
     this.header();
-    await this.more(load);
+    if (target) await this.focus(target);
+    else await this.more(load);
+  }
+
+  /** 捲到指定的段落；還沒載入時先往前載入到那裡。 */
+  async focus(target) {
+    const load = this.load;
+    if (target.index < this.start) await this.more(load, Math.max(0, target.index - 5));
+    if (load === this.load) this.post({ type: 'focus', ...target });
   }
 
   /** 對話搬移或改名後更新標頭，不重新載入內容。 */
@@ -71,11 +88,12 @@ class Preview {
     });
   }
 
-  /** 往前載入一頁較早的內容。 */
-  async more(load = this.load) {
-    const from = Math.max(0, this.start - PAGE);
+  /** 往前載入較早的內容，預設一頁。 */
+  async more(load = this.load, target = this.start) {
+    const from = Math.min(target, Math.max(0, this.start - PAGE));
     const slice = this.entries.slice(from, this.start);
-    const items = await Promise.all(slice.map(async (e) => {
+    const items = await Promise.all(slice.map(async (entry, i) => {
+      const e = { ...entry, index: from + i };
       const time = e.ts ? dateTime(e.ts) : '';
       if (e.role === 'user' && e.kind !== 'output') return { ...e, time, html: await renderMarkdown(e.text) };
       if (e.role !== 'assistant') return { ...e, time };
@@ -114,7 +132,7 @@ class Preview {
         this.ready = true;
         for (const q of this.queue.splice(0)) panel.webview.postMessage(q);
       } else if (m.type === 'more') {
-        if (this.start > 0) this.more();
+        if (this.entries && this.start > 0) this.more();
       } else if (m.type === 'action' && this.conv) {
         this.onAction(m.action, this.conv);
       }

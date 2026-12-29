@@ -3,12 +3,14 @@
 
 const vscode = require('vscode');
 const fsp = require('fs').promises;
-const { buildTree, childFolder, sortedFolders, sumBytes, relativeTime, dateTime, fileSize } = require('./model');
+const { SOON_DAYS, daysLeft, expiresSoon, keyOf, buildTree, childFolder, sortedFolders, sumBytes, relativeTime, dateTime, fileSize } = require('./model');
 
 const MIME = 'application/vnd.code.tree.chatexplorer.tree';
 const STATE_TEXT = { live: '使用中', maybe: '可能使用中' };
 
 const { TreeItemCollapsibleState: Collapse, ThemeIcon, ThemeColor } = vscode;
+
+const expiryText = (days) => (days ? `${days} 天後清除` : '即將清除');
 
 const plain = (s) => new vscode.MarkdownString().appendText(s).value;
 
@@ -17,10 +19,11 @@ function convItem(node, cut) {
   const item = new vscode.TreeItem(c.title, Collapse.None);
   item.id = `c:${node.key}`;
   item.contextValue = `conv.${c.state}`;
-  item.description = [relativeTime(c.updatedAt), fileSize(c.bytes), STATE_TEXT[c.state], cut && '已剪下'].filter(Boolean).join(' · ');
+  const soon = expiresSoon(c);
+  item.description = [soon && expiryText(daysLeft(c)), relativeTime(c.updatedAt), fileSize(c.bytes), STATE_TEXT[c.state], cut && '已剪下'].filter(Boolean).join(' · ');
   item.iconPath = c.state === 'live'
     ? new ThemeIcon('comment-discussion', new ThemeColor('charts.green'))
-    : new ThemeIcon(c.headless ? 'terminal' : 'comment-discussion');
+    : new ThemeIcon(c.headless ? 'terminal' : 'comment-discussion', soon ? new ThemeColor('list.warningForeground') : undefined);
   const tip = new vscode.MarkdownString();
   tip.appendMarkdown(`**${plain(c.title)}**\n\n`);
   if (c.firstPrompt && c.firstPrompt !== c.title) tip.appendMarkdown(`${plain(c.firstPrompt.slice(0, 300))}\n\n`);
@@ -28,6 +31,7 @@ function convItem(node, cut) {
     `- 最後更新：${dateTime(c.updatedAt)}`,
     `- 建立時間：${dateTime(c.createdAt)}`,
     `- 占用容量：${fileSize(c.bytes)}${c.bytes > c.size ? `（對話 ${fileSize(c.size)}，附屬檔案 ${fileSize(c.bytes - c.size)}）` : ''}`,
+    c.expiresAt && `- 自動清除：${dateTime(c.expiresAt)}（${expiryText(daysLeft(c))}；繼續對話會重新計算）`,
     c.branch && `- 分支：${plain(c.branch)}`,
     c.headless && '- 以 `claude -p` 或 SDK 執行（不會出現在 `/resume` 清單）',
     c.state === 'maybe' && '- 可能正在使用，或在另一台主機上開啟',
@@ -51,6 +55,18 @@ function folderItem(node, allFolders) {
   item.tooltip = node.missing
     ? `${node.path}\n這個資料夾已被移走或刪除。把對話移動到新的資料夾後，就能在那裡接續。`
     : node.path;
+  return item;
+}
+
+/** 樹最上方的提醒：有對話快要被 Claude Code 自動清除。 */
+function noticeItem(node) {
+  const item = new vscode.TreeItem(`${node.count} 個對話 ${SOON_DAYS} 天內會被自動清除`, Collapse.None);
+  item.id = 'notice';
+  item.contextValue = 'notice';
+  item.description = '點此延長';
+  item.iconPath = new ThemeIcon('warning', new ThemeColor('list.warningForeground'));
+  item.tooltip = 'Claude Code 會自動刪除太久沒有更新的對話。點一下可以延長保留期限。';
+  item.command = { command: 'chatExplorer.retention', title: '延長保留期限' };
   return item;
 }
 
@@ -98,6 +114,7 @@ class ChatTree {
   }
 
   getTreeItem(node) {
+    if (node.type === 'notice') return noticeItem(node);
     return node.type === 'conv' ? convItem(node, this.cutKeys.has(node.key)) : folderItem(node, this.allFolders);
   }
 
@@ -106,8 +123,12 @@ class ChatTree {
   }
 
   async getChildren(node) {
-    if (!node) return this.top ? [this.top] : [];
-    if (node.type === 'conv') return [];
+    if (!node) {
+      if (!this.top) return [];
+      const count = [...this.index.values()].filter((n) => expiresSoon(n.conv)).length;
+      return count ? [{ type: 'notice', count }, this.top] : [this.top];
+    }
+    if (node.type !== 'folder') return [];
     if (this.allFolders && !node.missing) {
       // 展開時才讀取，避免一次走訪龐大的目錄；不跟隨符號連結，以免循環
       const entries = await fsp.readdir(node.path, { withFileTypes: true }).catch(() => []);
@@ -126,8 +147,68 @@ class ChatTree {
     if (!item || !this.top) return;
     const keys = Array.isArray(item.value) ? item.value : [];
     const nodes = keys.map((k) => this.index.get(k)).filter(Boolean);
-    const folder = !target ? this.top : target.type === 'conv' ? target.parent : target;
+    const folder = !target || target.type === 'notice' ? this.top : target.type === 'conv' ? target.parent : target;
     if (nodes.length) this.onDrop(nodes, folder);
+  }
+}
+
+/** 搜尋結果：對話底下列出符合的段落。 */
+class SearchTree {
+  constructor() {
+    this.emitter = new vscode.EventEmitter();
+    this.onDidChangeTreeData = this.emitter.event;
+    this.nodes = [];
+  }
+
+  clear() {
+    this.nodes = [];
+    this.emitter.fire();
+  }
+
+  add(conv, folder, { total, matches }) {
+    const node = { type: 'conv', key: keyOf(conv), conv, folder, total };
+    node.matches = matches.map((match) => ({ type: 'match', match, parent: node }));
+    this.nodes.push(node);
+    this.nodes.sort((a, b) => b.conv.updatedAt - a.conv.updatedAt);
+    this.emitter.fire();
+  }
+
+  /** 對話移動、改名或刪除後，讓結果跟著更新；已不在清單上的就移除。 */
+  sync(index) {
+    if (!this.nodes.length) return;
+    const byId = new Map([...index.values()].map((n) => [`${n.conv.provider}:${n.conv.id}`, n]));
+    this.nodes = this.nodes.filter((node) => {
+      const now = byId.get(`${node.conv.provider}:${node.conv.id}`);
+      if (now) Object.assign(node, { conv: now.conv, key: now.key, folder: now.parent.path });
+      return !!now;
+    });
+    this.emitter.fire();
+  }
+
+  getParent(node) {
+    return node.parent;
+  }
+
+  getChildren(node) {
+    if (!node) return this.nodes;
+    return node.type === 'conv' ? node.matches : [];
+  }
+
+  getTreeItem(node) {
+    if (node.type === 'conv') {
+      const item = convItem(node, false);
+      item.id = `s:${node.key}`;
+      item.collapsibleState = this.nodes.length > 10 ? Collapse.Collapsed : Collapse.Expanded;
+      item.description = `${node.total} 處 · ${node.folder}`;
+      return item;
+    }
+    const { match } = node;
+    const item = new vscode.TreeItem({ label: match.text, highlights: match.marks }, Collapse.None);
+    item.id = `s:${node.parent.key}:${match.index}:${match.part}`;
+    item.description = match.label;
+    item.tooltip = `${match.label}${match.ts ? `，${dateTime(match.ts)}` : ''}\n${match.text}`;
+    item.command = { command: 'chatExplorer.openMatch', title: '預覽', arguments: [node] };
+    return item;
   }
 }
 
@@ -158,4 +239,4 @@ class TrashTree {
   }
 }
 
-module.exports = { ChatTree, TrashTree };
+module.exports = { ChatTree, SearchTree, TrashTree };
