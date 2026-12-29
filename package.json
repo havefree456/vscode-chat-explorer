@@ -5,6 +5,7 @@
   "version": "0.4.0",
   "publisher": "local",
   "license": "MIT",
+  "repository": { "type": "git", "url": "https://github.com/havefree456/vscode-chat-explorer.git" },
   "engines": { "vscode": "^1.85.0" },
   "categories": ["Other"],
   "keywords": ["claude", "claude code", "chat history", "session", "conversation", "對話", "對話紀錄"],
@@ -163,6 +164,6 @@
   },
   "scripts": {
     "test": "node --test test/*.test.js",
-    "package": "npx @vscode/vsce package --allow-missing-repository"
+    "package": "npx @vscode/vsce package"
   }
 }

@@ -8,13 +8,13 @@
 
 ## 安裝
 
-把 `chat-explorer-0.4.0.vsix` 複製到機器上，執行：
+從 [Releases](https://github.com/havefree456/vscode-chat-explorer/releases) 下載 `chat-explorer-0.4.0.vsix`，複製到要安裝的機器上，執行：
 
 ```
 code --install-extension chat-explorer-0.4.0.vsix
 ```
 
-或在 VSCode 的擴充功能檢視選「⋯」→「從 VSIX 安裝…」。需要 VSCode 1.85 以上。
+或在 VSCode 的擴充功能檢視選「⋯」→「從 VSIX 安裝…」。需要 VSCode 1.85 以上。已在 RHEL 8.8 相容環境（Rocky Linux 8.8）的 VSCode 1.109.5 與 Claude Code 2.1.355 上測試。
 
 ## 使用
 
@@ -53,7 +53,7 @@ code --install-extension chat-explorer-0.4.0.vsix
 
 ## 避免對話被自動清除
 
-Claude Code 會自動刪除超過保留期限（預設 30 天）沒有更新的對話，刪除前不會通知，也不會進垃圾桶。
+Claude Code 會自動刪除超過保留期限（預設 30 天）沒有更新的對話，刪除前不會通知，也不會進垃圾桶。清除在 Claude Code 啟動約 10 分鐘後於背景執行，依對話檔的修改時間判斷，所以繼續對話就會重新計算。
 
 - 7 天內會到期的對話會標示「N 天後清除」，樹的最上方也會出現提醒。
 - 點提醒，或從「⋯」選單選「設定對話保留期限…」，就能延長。這會修改 `~/.claude/settings.json` 的 `cleanupPeriodDays`，適用於所有資料夾的對話。

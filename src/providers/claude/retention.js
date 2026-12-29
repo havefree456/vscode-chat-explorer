@@ -1,5 +1,6 @@
 'use strict';
 // Claude Code 的自動清除：超過 cleanupPeriodDays 天沒有更新（以檔案修改時間計）的對話會被刪除。
+// 實測 2.1.355：啟動約 10 分鐘後在背景執行；值不是 1 以上的整數時視為設定錯誤，暫停清除。
 
 const fsp = require('fs').promises;
 const path = require('path');
