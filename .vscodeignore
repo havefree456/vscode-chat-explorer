@@ -1,0 +1,6 @@
+test/**
+docs/**
+*.vsix
+.gitignore
+.gitattributes
+.git/**
