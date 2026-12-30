@@ -1,10 +1,12 @@
 'use strict';
 // 對話內容搜尋。只處理預覽用的項目清單，與對話的儲存格式無關。
 
+const { t } = require('./i18n');
+
 const MAX_MATCHES = 50;
 const BEFORE = 24;
 const LENGTH = 140;
-const USER = { prompt: '你', command: '指令', output: '指令輸出', notice: '系統通知', summary: '壓縮摘要' };
+const USER_KEY = { prompt: 'searchYou', command: 'searchCommand', output: 'searchOutput', notice: 'searchNotice', summary: 'searchSummary' };
 
 /** 以空白分隔的字詞都要出現；用雙引號括住的視為一個詞。 */
 function parseQuery(query) {
@@ -18,11 +20,11 @@ function parseQuery(query) {
 
 function* segments(entries) {
   for (const [index, e] of entries.entries()) {
-    if (e.role === 'user') yield { index, ts: e.ts, label: USER[e.kind], text: e.text };
+    if (e.role === 'user') yield { index, ts: e.ts, label: t(USER_KEY[e.kind] || 'searchYou'), text: e.text };
     if (e.role !== 'assistant') continue;
     for (const [part, p] of e.parts.entries()) {
       if (p.type === 'tool') yield { index, part, ts: e.ts, label: p.name, text: `${p.input}\n${p.output || ''}` };
-      else yield { index, part, ts: e.ts, label: p.type === 'text' ? '助理' : '思考過程', text: p.text };
+      else yield { index, part, ts: e.ts, label: p.type === 'text' ? t('searchAssistant') : t('searchThinking'), text: p.text };
     }
   }
 }

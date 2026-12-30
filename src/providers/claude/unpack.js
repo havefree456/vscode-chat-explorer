@@ -19,6 +19,7 @@ const { loadLive } = require('./live');
 const { readMeta, titleOf } = require('./scan');
 const { makeRewriter } = require('./transfer');
 const { TOP } = require('./pack');
+const { t } = require('../../i18n');
 
 const STAGING = '.chat-explorer-import-';
 const DAY = 24 * 60 * 60 * 1000;
@@ -31,7 +32,7 @@ const trimSep = (p) => p.replace(/[\\/]+$/, '');
 
 function assertSafe(rel) {
   if (/[\\\0]/.test(rel) || rel.split('/').some((p) => p === '' || p === '.' || p === '..')) {
-    throw new Error(`打包檔含有不安全的路徑：${rel}`);
+    throw new Error(t('errUnsafeArchivePath', { p: rel }));
   }
 }
 
@@ -123,7 +124,7 @@ class Package {
       return pkg;
     } catch (e) {
       await pkg.dispose();
-      if (e.code === 'Z_DATA_ERROR' || e.code === 'Z_BUF_ERROR') throw new Error('打包檔損毀，或不是 .tar.gz 格式。');
+      if (e.code === 'Z_DATA_ERROR' || e.code === 'Z_BUF_ERROR') throw new Error(t('errCorruptArchive'));
       throw e;
     }
   }
@@ -179,8 +180,8 @@ class Package {
     const entry = this.found.get('manifest.json');
     let m = null;
     try { m = JSON.parse(await fsp.readFile(entry.raw, 'utf8')); } catch { /* 下面會回報 */ }
-    if (!m || m.format !== TOP || !m.source || !Array.isArray(m.projects)) throw new Error('這不是對話打包檔。');
-    if (m.format_version > 1) throw new Error('這個打包檔由較新的版本產生，請先更新對話總管。');
+    if (!m || m.format !== TOP || !m.source || !Array.isArray(m.projects)) throw new Error(t('errNotChatArchive'));
+    if (m.format_version > 1) throw new Error(t('errNewerArchiveFormat'));
     const bad = [];
     for (const [rel, meta] of Object.entries(m.files || {})) {
       const f = this.found.get(`data/${rel}`);
@@ -189,12 +190,12 @@ class Package {
     }
     const history = this.found.get('history.jsonl');
     if (m.history_sha256 && (!history || history.sha256 !== m.history_sha256)) bad.push('history.jsonl');
-    if (bad.length) throw new Error(`打包檔損毀，${bad.length} 個檔案的內容不符。請重新複製打包檔。`);
+    if (bad.length) throw new Error(t('errChecksumMismatch', { n: bad.length }));
     this.manifest = m;
 
     this.projects = new Map();
     for (const p of m.projects) {
-      if (typeof p.name !== 'string') throw new Error('這不是對話打包檔。');
+      if (typeof p.name !== 'string') throw new Error(t('errNotChatArchive'));
       assertSafe(p.name);
       if (p.rel) assertSafe(p.rel);
       this.projects.set(p.name, p);
@@ -211,7 +212,7 @@ class Package {
       const origin = m.origins && m.origins[id];
       this.sessions.push({ id, project, rel, origin: typeof origin === 'string' ? trimSep(origin) : null });
     }
-    if (!this.sessions.length) throw new Error('這個打包檔裡沒有對話。');
+    if (!this.sessions.length) throw new Error(t('errEmptyArchive'));
     const s = m.source;
     this.info = {
       conversations: this.sessions.length,
@@ -500,7 +501,7 @@ class Package {
   /** 與原本的對話在同一個資料夾時改標題，否則清單上會有兩個一模一樣的項目。 */
   async markCopy(file, id) {
     const st = await fsp.stat(file); // 附加標題後沿用原本的時間
-    const customTitle = `${titleOf(await readMeta(file, st))}（副本）`;
+    const customTitle = t('copyTitle', { title: titleOf(await readMeta(file, st)) });
     await fsp.appendFile(file, `${JSON.stringify({ type: 'custom-title', customTitle, sessionId: id })}\n`);
     await this.provider.writeTitleFile(file, customTitle);
     await fsp.utimes(file, st.atime, st.mtime);

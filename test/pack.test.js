@@ -8,6 +8,9 @@ const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 const { ClaudeProvider } = require('../src/providers/claude');
 const { encode } = require('../src/providers/claude/paths');
+const { setLanguage } = require('../src/i18n');
+
+setLanguage('zh-TW');
 
 const id = (n) => `${String(n).repeat(8)}-1111-4111-8111-111111111111`;
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');

@@ -8,6 +8,9 @@ const { ClaudeProvider } = require('../src/providers/claude');
 const { mayContain } = require('../src/providers/claude/transcript');
 const { encode } = require('../src/providers/claude/paths');
 const { parseQuery, searchEntries } = require('../src/search');
+const { setLanguage } = require('../src/i18n');
+
+setLanguage('zh-TW');
 
 const user = (text) => ({ role: 'user', kind: 'prompt', text, ts: 1 });
 const reply = (...parts) => ({ role: 'assistant', ts: 2, parts });

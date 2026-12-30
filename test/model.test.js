@@ -2,8 +2,11 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('path');
-const { buildTree, sortedFolders, walkFolders, relativeTime } = require('../src/model');
+const { buildTree, sortedFolders, walkFolders, relativeTime, spanText, dayHeading, modelText } = require('../src/model');
 const { toMarkdown, fence } = require('../src/markdown');
+const { setLanguage } = require('../src/i18n');
+
+setLanguage('zh-TW');
 
 const root = path.resolve('/r');
 const real = path.resolve('/real/r');
@@ -27,6 +30,16 @@ test('相對時間', () => {
   assert.equal(relativeTime(now - 5000, now), '剛剛');
   assert.equal(relativeTime(now - 7200e3, now), '2 小時前');
   assert.match(relativeTime(now - 100 * 864e5, now), /^\d{4}\/\d+\/\d+$/);
+});
+
+test('易讀的日期與模型名稱', () => {
+  const at = (...a) => new Date(...a).getTime();
+  const now = at(2026, 11, 30, 16);
+  assert.equal(spanText(at(2026, 11, 30, 9, 5), at(2026, 11, 30, 10), now), '今天 09:05–10:00');
+  assert.equal(spanText(at(2026, 11, 28), at(2026, 11, 29, 9), now), '12 月 28 日（一） – 昨天');
+  assert.equal(dayHeading(at(2026, 11, 29, 9), now), '昨天，12 月 29 日（二）');
+  assert.equal(dayHeading(at(2025, 9, 1), now), '2025 年 10 月 1 日（三）');
+  assert.deepEqual(['claude-opus-5-6', 'claude-sonnet-4-20250514', 'gpt-x'].map(modelText), ['Opus 5.6', 'Sonnet 4', 'gpt-x']);
 });
 
 test('匯出 Markdown：圍欄長度避開內容中的反引號', () => {

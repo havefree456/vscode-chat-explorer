@@ -8,10 +8,10 @@
 
 ## 安裝
 
-從 [Releases](https://github.com/havefree456/vscode-chat-explorer/releases) 下載 `chat-explorer-0.4.1.vsix`，複製到要安裝的機器上，執行：
+從 [Releases](https://github.com/havefree456/vscode-chat-explorer/releases) 下載 `chat-explorer-0.5.0.vsix`，複製到要安裝的機器上，執行：
 
 ```
-code --install-extension chat-explorer-0.4.1.vsix
+code --install-extension chat-explorer-0.5.0.vsix
 ```
 
 或在 VSCode 的擴充功能檢視選「⋯」→「從 VSIX 安裝…」。需要 VSCode 1.85 以上。已在 RHEL 8.8 相容環境（Rocky Linux 8.8）的 VSCode 1.109.5 與 Claude Code 2.1.355 上測試。
@@ -19,7 +19,15 @@ code --install-extension chat-explorer-0.4.1.vsix
 ## 使用
 
 1. 點左側活動列的「對話總管」圖示，按「選擇根目錄」。可以直接輸入路徑、從清單挑選，或瀏覽。
-2. 展開資料夾，點對話就會在編輯區預覽。
+2. 展開資料夾，點對話就會在編輯區預覽。琥珀色的是資料夾，對話框圖示是對話；紅色代表快要被自動清除，虛線資料夾代表已經不存在。
+
+預覽以提問為單位排列：
+
+- 每個提問都有編號，右側的「提問」清單可以直接跳到任何一個，`︿` `﹀` 切換上一個與下一個。
+- 執行指令、讀寫檔案等過程收成一行「N 個步驟」，有失敗會標示，點開看細節；修改檔案會顯示增刪的差異。
+- 滑鼠移到提問、回答或程式碼上，會出現複製按鈕。
+- 上方導覽列提供「複製執行指令」按鈕，點一下即可複製包含切換目錄的接續指令（如 `cd /proj/chip && claude --resume <id>`），也可點右上角「設定」即時調整字體大小、字型、配色主題、版面風格、對話寬度、語言（英／中，預設英文）與指令範本。
+- 從搜尋結果開啟時，右下角可以逐一切換符合的地方。
 
 根目錄是你的**工作目錄**（例如 `/proj/chip`），不是 `~/.claude`。
 
@@ -118,8 +126,17 @@ Claude Code 依工作目錄存放對話，所以 `claude --resume` 只列出目�
 
 ## 設定
 
+可從預覽畫面右上角的「設定」按鈕即時調整，或在 VSCode 設定（`Ctrl+,`）中修改：
+
 | 設定 | 說明 |
 |---|---|
+| `chatExplorer.language` | 介面、預覽面板、提示訊息與匯出 Markdown 的語言：`en`（英文，預設）或 `zh-TW`（繁體中文） |
+| `chatExplorer.copyCommandTemplate` | 點擊「複製執行指令」時複製的指令範本，預設 `cd {path} && claude --resume {resume-number}`。可用變數：`{path}`（資料夾路徑，含空白自動加引號）、`{resume-number}`（對話編號）、`{claude}`（設定的啟動指令）、`{branch}`（Git 分支）、`{title}`（對話標題）。例如：`cd {path} && claude --model Opus5.5 --effort high --resume {resume-number}` |
+| `chatExplorer.preview.fontSize` | 預覽對話內容的基準字體大小（11–24 px，預設 `14`） |
+| `chatExplorer.preview.fontFamily` | 預覽對話內容的字型（CSS `font-family`）；留空時跟隨 VSCode 介面字型 |
+| `chatExplorer.preview.colorTheme` | 預覽配色主題：`vscode`（跟隨 VSCode）、`claude-light`、`claude-dark`、`github-light`、`github-dark`、`nord`、`solarized-light`、`terminal` |
+| `chatExplorer.preview.layoutStyle` | 對話呈現版面風格：`editorial`（章節式，預設）、`bubbles`（氣泡對話）、`compact`（緊湊文件） |
+| `chatExplorer.preview.contentWidth` | 中間對話區域最大寬度（500–2400 px，預設 `920`；設為 `0` 為 100% 滿版） |
 | `chatExplorer.claude.configDir` | Claude Code 的設定目錄。留空時使用 `CLAUDE_CONFIG_DIR`，否則為 `~/.claude`。從這裡開啟的終端機會使用同一個目錄 |
 | `chatExplorer.claude.command` | 啟動 Claude Code 的指令，預設 `claude`。不在 `PATH` 中時請填完整路徑 |
 

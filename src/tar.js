@@ -1,6 +1,8 @@
 'use strict';
 // 最小的 tar 讀寫（POSIX pax 格式），讓擴充套件不必依賴外部套件或系統的 tar 指令。
 
+const { t } = require('./i18n');
+
 const BLOCK = 512;
 
 function header(name, size, mtime, mode, type) {
@@ -72,7 +74,7 @@ async function* readTar(source) {
   let buf = Buffer.alloc(0);
   const more = async () => {
     const r = await it.next();
-    if (r.done) throw new Error('打包檔不完整。');
+    if (r.done) throw new Error(t('errTarIncomplete'));
     buf = buf.length ? Buffer.concat([buf, r.value]) : r.value;
   };
   const read = async (n) => {
@@ -86,7 +88,7 @@ async function* readTar(source) {
     const h = await read(BLOCK);
     if (h.every((b) => b === 0)) return;
     const sum = h.reduce((a, b, i) => a + (i >= 148 && i < 156 ? 32 : b), 0);
-    if (parseInt(text(h, 148, 8), 8) !== sum) throw new Error('打包檔格式不正確。');
+    if (parseInt(text(h, 148, 8), 8) !== sum) throw new Error(t('errTarInvalid'));
     const type = String.fromCharCode(h[156]);
     const size = pax.size !== undefined ? Number(pax.size) : parseInt(text(h, 124, 12), 8) || 0;
     const pad = (BLOCK - (size % BLOCK)) % BLOCK;

@@ -54,7 +54,7 @@ function fakeVscode(config, root) {
 
 /** 啟動擴充套件，等第一次掃描完成。 */
 async function start(t, m) {
-  const v = fakeVscode({ 'claude.configDir': m.cfg, 'claude.command': 'claude' }, m.root);
+  const v = fakeVscode({ language: 'zh-TW', 'claude.configDir': m.cfg, 'claude.command': 'claude' }, m.root);
   const load = Module._load;
   Module._load = (name, ...a) => (name === 'vscode' ? v.api : load(name, ...a));
   t.after(() => { Module._load = load; });
@@ -188,6 +188,29 @@ test('不能貼到已不存在的資料夾；選取同資料夾的對話時以�
   await pkg.dispose();
 });
 
+test('預覽：提問編號、導覽跳轉與複製', async (t) => {
+  const m = machine(temp(t));
+  const rows = Array.from({ length: 150 }, (_, i) => [m.row('user', `第 ${i + 2} 題`), m.row('assistant', [{ type: 'text', text: '答' }])]).flat();
+  const edit = { type: 'tool_use', id: 'e', name: 'Edit', input: { file_path: '/a.sv', old_string: 'x', new_string: 'y' } };
+  m.chat('', 1, '第 1 題', [...rows, m.row('assistant', [edit]), { type: 'attachment', timestamp: '2026-12-01T00:00:00Z', attachment: { type: 'queued_command', prompt: '插話', commandMode: 'prompt' } }]);
+  const v = await start(t, m);
+  await v.run('open', await v.node(1));
+  v.send({ type: 'ready' });
+  const header = v.posted.find((p) => p.type === 'header');
+  assert.deepEqual([header.questions.length, header.questions[0].text, header.questions.at(-1).text], [152, '第 1 題', '插話']);
+  const items = () => v.posted.flatMap((p) => p.items || []);
+  assert.deepEqual([items().at(-1).number, items().at(-1).queued], [152, true]);
+  assert.deepEqual(items().find((e) => e.role === 'assistant' && e.parts.some((p) => p.edits)).parts.at(-1).edits, [{ before: 'x', after: 'y' }]);
+  assert.ok(!items().some((e) => e.number === 3));
+  v.send({ type: 'jump', index: header.questions[2].index });
+  await new Promise((r) => setTimeout(r, 50));
+  assert.ok(items().some((e) => e.number === 3));
+  assert.deepEqual(v.posted.at(-1), { type: 'scroll', index: header.questions[2].index });
+  v.send({ type: 'copy', text: '內容' });
+  await new Promise((r) => setTimeout(r, 5));
+  assert.deepEqual(v.log.at(-1), { kind: 'clipboard', text: '內容' });
+});
+
 test('預覽：連續點搜尋結果不重複內容，移到新視窗會重送，長輸出可完整顯示', async (t) => {
   const m = machine(temp(t));
   const many = Array.from({ length: 300 }, (_, i) => m.row('user', `第 ${i} 個 <signal>\n下一行`));
@@ -206,7 +229,7 @@ test('預覽：連續點搜尋結果不重複內容，移到新視窗會重送�
   assert.deepEqual([item.text, item.html], ['第 19 個 <signal>\n下一行', undefined]);
 
   await v.run('openMatch', match(301, 0));
-  assert.ok(v.posted.find((p) => p.type === 'expand').output.endsWith('目標'));
+  assert.ok(v.posted.find((p) => p.type === 'expand').tool.output.endsWith('目標'));
   v.posted.length = 0;
   v.send({ type: 'ready' });
   await new Promise((r) => setTimeout(r, 50));

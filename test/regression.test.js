@@ -10,6 +10,9 @@ const { mapLimit, moveEntry } = require('../src/fsx');
 const { Trash } = require('../src/trash');
 const { escapeTags } = require('../src/markdown');
 const { ClaudeProvider } = require('../src/providers/claude');
+const { setLanguage } = require('../src/i18n');
+
+setLanguage('zh-TW');
 
 const WIN = process.platform === 'win32';
 

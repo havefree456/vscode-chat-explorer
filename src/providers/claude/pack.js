@@ -16,6 +16,7 @@ const { relUnder, isDir, mapLimit, readLines, rewriteLines, randomId } = require
 const { UUID, MAX_NAME, encode, matchesName, mayBeUnder, findOnDisk } = require('./paths');
 const { makeRewriter, copyTree } = require('./transfer');
 const tar = require('../../tar');
+const { t } = require('../../i18n');
 
 const TOP = 'claude-chat-migrate';
 const SLUG = /"slug":"([A-Za-z0-9_-]{1,200})"/g;
@@ -209,7 +210,7 @@ async function flatLayout({ scanner }, forms, convs) {
 async function pack(provider, forms, dest, { keepFolders = false, only, onProgress = () => {}, signal } = {}) {
   const { dir, scanner } = provider;
   const convs = (await scanner.scan(forms)).filter((c) => !only || only.has(c.file));
-  if (!convs.length) throw new Error('沒有對話可以打包。');
+  if (!convs.length) throw new Error(t('errNothingToPack'));
   const { projects, ids, origins, memoryOnly, total, steps } = await (keepFolders ? keepLayout : flatLayout)(provider, forms, convs, !!only);
 
   // ---- 其他相關資料 ----
@@ -273,7 +274,7 @@ async function pack(provider, forms, dest, { keepFolders = false, only, onProgre
       for (let pos = 0; pos < size;) {
         const buf = Buffer.allocUnsafe(Math.min(1 << 20, size - pos));
         const { bytesRead } = await fh.read(buf, 0, buf.length, pos);
-        if (!bytesRead) throw new Error(`檔案在打包途中變短，請重試：${src}`);
+        if (!bytesRead) throw new Error(t('errFileShrunk', { p: src }));
         const chunk = buf.subarray(0, bytesRead);
         pos += bytesRead;
         done += bytesRead;

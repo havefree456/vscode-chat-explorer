@@ -6,6 +6,7 @@ const path = require('path');
 const { mapLimit, relUnder } = require('../../fsx');
 const { UUID, matchesName, mayBeUnder, findOnDisk } = require('./paths');
 const { userText } = require('./transcript');
+const { t } = require('../../i18n');
 
 const CHUNK = 128 * 1024;
 const MAX_HEAD = 4 * 1024 * 1024;
@@ -93,7 +94,7 @@ async function readMeta(file, st) {
 
 const titleOf = (m) =>
   oneLine(m.customTitle || m.aiTitle || m.summary || m.firstPrompt || m.lastPrompt || m.firstCommand || '').slice(0, 200) ||
-  '（無標題）';
+  t('untitled');
 
 class Scanner {
   constructor(claudeDir) {

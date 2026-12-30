@@ -8,6 +8,9 @@ const path = require('path');
 const { ClaudeProvider } = require('../src/providers/claude');
 const { encode, matchesName, mayBeUnder } = require('../src/providers/claude/paths');
 const { readLines } = require('../src/fsx');
+const { setLanguage } = require('../src/i18n');
+
+setLanguage('zh-TW');
 
 const A = '11111111-1111-4111-8111-111111111111';
 const B = '22222222-2222-4222-8222-222222222222';

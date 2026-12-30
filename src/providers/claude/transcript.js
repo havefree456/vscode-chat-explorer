@@ -2,6 +2,7 @@
 // 把對話檔轉成預覽用的項目清單。
 
 const { readLines } = require('../../fsx');
+const { t } = require('../../i18n');
 
 const tag = (s, name) => {
   const m = new RegExp(`<${name}>([\\s\\S]*?)</${name}>`).exec(s);
@@ -22,8 +23,8 @@ function userText(message) {
   for (const b of blocks) {
     if (!b) continue;
     if (b.type === 'text' && typeof b.text === 'string') parts.push(b.text);
-    else if (b.type === 'image') parts.push('［圖片］');
-    else if (b.type === 'document') parts.push('［文件］');
+    else if (b.type === 'image') parts.push(t('imgPlaceholder'));
+    else if (b.type === 'document') parts.push(t('docPlaceholder'));
   }
   let text = parts.join('\n\n');
   const cmd = tag(text, 'command-name');
@@ -38,6 +39,15 @@ function userText(message) {
   return { kind: 'prompt', text };
 }
 
+/** 修改檔案的工具：取出修改前後的內容，預覽時以差異顯示。 */
+function toolEdits(name, input) {
+  if (!input || typeof input !== 'object') return null;
+  const list = Array.isArray(input.edits) ? input.edits : [input];
+  const edits = list.filter((e) => e && typeof e.old_string === 'string' && typeof e.new_string === 'string').map((e) => ({ before: e.old_string, after: e.new_string }));
+  if (edits.length) return edits;
+  return name === 'Write' && typeof input.content === 'string' ? [{ before: '', after: input.content }] : null;
+}
+
 /** Claude 工作途中使用者輸入的訊息，會存成附件列而不是一般的 user 列。 */
 function queuedText(o) {
   const a = o.type === 'attachment' && o.attachment;
@@ -47,7 +57,7 @@ function queuedText(o) {
 }
 
 const resultText = (content) =>
-  blocksOf(content).map((b) => (b && b.type === 'text' ? b.text : b && b.type === 'image' ? '［圖片］' : '')).filter(Boolean).join('\n');
+  blocksOf(content).map((b) => (b && b.type === 'text' ? b.text : b && b.type === 'image' ? t('imgPlaceholder') : '')).filter(Boolean).join('\n');
 
 function toolSummary(name, input) {
   const i = input && typeof input === 'object' ? input : {};
@@ -81,13 +91,13 @@ async function* rowsOf(source, signal) {
 
 /**
  * 讀取整份對話。source 可以是檔案路徑，或 mayContain 已篩出的 Buffer 陣列。回傳 { entries, models }，entries 依檔案順序排列：
- *   { role: 'user', kind, text, ts }
- *   { role: 'assistant', parts: [{ type: 'text'|'thinking', text } | { type: 'tool', name, summary, input, output, error }], ts }
+ *   { role: 'user', kind, text, ts, queued }（queued 代表在 Claude 工作途中輸入）
+ *   { role: 'assistant', parts: [{ type: 'text'|'thinking', text } | { type: 'tool', name, summary, input, output, error, file, edits }], ts }
  *   { role: 'divider', text, ts }
  * limit 是單一工具輸入／輸出保留的字數上限。
  */
 async function readTranscript(source, { limit = 20000, signal } = {}) {
-  const cut = (s) => (s.length > limit ? `${s.slice(0, limit)}\n…（其餘 ${s.length - limit} 字省略）` : s);
+  const cut = (s) => (s.length > limit ? `${s.slice(0, limit)}\n${t('charsOmitted', { n: s.length - limit })}` : s);
   const entries = [];
   const tools = new Map();
   const models = new Set();
@@ -108,7 +118,7 @@ async function readTranscript(source, { limit = 20000, signal } = {}) {
 
     if (o.type === 'system') {
       if (o.subtype === 'compact_boundary') {
-        entries.push({ role: 'divider', text: '對話在此壓縮', ts });
+        entries.push({ role: 'divider', text: t('compactedHere'), ts });
         current = null;
       }
       continue;
@@ -124,6 +134,8 @@ async function readTranscript(source, { limit = 20000, signal } = {}) {
         else if (b.type === 'thinking' && b.thinking && b.thinking.trim()) parts.push({ type: 'thinking', text: b.thinking });
         else if (b.type === 'tool_use' || b.type === 'server_tool_use') {
           const t = { type: 'tool', name: b.name, summary: toolSummary(b.name, b.input), input: cut(toolInput(b.name, b.input)), output: null, error: false };
+          const edits = toolEdits(b.name, b.input);
+          if (edits) Object.assign(t, { file: b.input.file_path || '', edits });
           tools.set(b.id, t);
           parts.push(t);
         }
@@ -136,7 +148,7 @@ async function readTranscript(source, { limit = 20000, signal } = {}) {
 
     const queued = queuedText(o);
     if (queued) {
-      entries.push({ role: 'user', kind: queued.kind, text: queued.text, ts });
+      entries.push({ role: 'user', kind: queued.kind, text: queued.text, ts, queued: true });
       current = null;
       continue;
     }

@@ -5,6 +5,7 @@ const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
 const crypto = require('crypto');
+const { t } = require('./i18n');
 
 const WIN = process.platform === 'win32';
 
@@ -131,7 +132,7 @@ async function moveEntry(src, dest) {
       try {
         await fsp.cp(dest, src, { recursive: true, preserveTimestamps: true, force: false, errorOnExist: false });
       } catch {
-        throw Object.assign(new Error(`${e3.message}。完整的檔案保留在 ${dest}`), { keep: true });
+        throw Object.assign(new Error(t('errMoveKeepAt', { msg: e3.message, dest })), { keep: true });
       }
       await fsp.rm(dest, { recursive: true, force: true });
       throw e3;

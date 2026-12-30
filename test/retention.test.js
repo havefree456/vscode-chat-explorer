@@ -8,6 +8,9 @@ const { ClaudeProvider } = require('../src/providers/claude');
 const { encode } = require('../src/providers/claude/paths');
 const { readRetention, writeRetention } = require('../src/providers/claude/retention');
 const { daysLeft, expiresSoon } = require('../src/model');
+const { setLanguage } = require('../src/i18n');
+
+setLanguage('zh-TW');
 
 function lab(t) {
   const base = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'chat-keep-')));

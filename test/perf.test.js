@@ -14,6 +14,9 @@ const { findOnDisk } = require('../src/providers/claude/paths');
 const { escapeTags } = require('../src/markdown');
 const { Trash } = require('../src/trash');
 const tar = require('../src/tar');
+const { setLanguage } = require('../src/i18n');
+
+setLanguage('zh-TW');
 
 const WIN = process.platform === 'win32';
 const sha = (b) => crypto.createHash('sha256').update(b).digest('hex');

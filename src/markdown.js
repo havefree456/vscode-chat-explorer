@@ -2,6 +2,7 @@
 // 把對話匯出成 Markdown，以及預覽前的文字處理。
 
 const { dateTime } = require('./model');
+const { isZh, t } = require('./i18n');
 
 /** 圍欄要比內容中最長的一串反引號更長，才不會提早結束。 */
 function fence(text, lang = '') {
@@ -56,32 +57,34 @@ function escapeTags(text) {
   return out + escapeInline(text.slice(last));
 }
 
-const USER_HEADING = { prompt: '使用者', command: '指令', output: '指令輸出', notice: '系統通知', summary: '壓縮摘要' };
+const USER_KEY = { prompt: 'mdUserPrompt', command: 'mdUserCommand', output: 'mdUserOutput', notice: 'mdUserNotice', summary: 'mdUserSummary' };
 
 function toMarkdown(conv, { entries, models }) {
+  const colon = isZh() ? '：' : ': ';
+  const rangeSep = isZh() ? ' ～ ' : ' – ';
   const out = [
     `# ${conv.title}`, '',
-    `- 資料夾：\`${conv.folder}\``,
-    `- 對話編號：\`${conv.id}\``,
-    `- 時間：${dateTime(conv.createdAt)} ～ ${dateTime(conv.updatedAt)}`,
+    `- ${t('mdMetaFolder')}${colon}\`${conv.folder}\``,
+    `- ${t('mdMetaId')}${colon}\`${conv.id}\``,
+    `- ${t('mdMetaTime')}${colon}${dateTime(conv.createdAt)}${rangeSep}${dateTime(conv.updatedAt)}`,
   ];
-  if (models.length) out.push(`- 模型：${models.join('、')}`);
+  if (models.length) out.push(`- ${t('mdMetaModel')}${colon}${models.join(t('mdModelSep'))}`);
   for (const e of entries) {
     out.push('');
     if (e.role === 'divider') { out.push('---', '', `*${e.text}*`); continue; }
-    const when = e.ts ? `（${dateTime(e.ts)}）` : '';
+    const when = e.ts ? t('mdWhen', { t: dateTime(e.ts) }) : '';
     if (e.role === 'user') {
-      out.push(`## ${USER_HEADING[e.kind]}${when}`, '', e.kind === 'output' ? fence(e.text) : e.text);
+      out.push(`## ${t(USER_KEY[e.kind] || 'mdUserPrompt')}${when}`, '', e.kind === 'output' ? fence(e.text) : e.text);
       continue;
     }
-    out.push(`## 助理${when}`);
+    out.push(`## ${t('mdAssistant')}${when}`);
     for (const p of e.parts) {
       out.push('');
       if (p.type === 'text') out.push(p.text);
-      else if (p.type === 'thinking') out.push('<details><summary>思考過程</summary>', '', p.text, '', '</details>');
+      else if (p.type === 'thinking') out.push(`<details><summary>${t('mdThinking')}</summary>`, '', p.text, '', '</details>');
       else {
-        out.push(`**工具：${p.name}**${p.summary ? ` — ${p.summary}` : ''}`, '', fence(p.input));
-        if (p.output) out.push('', p.error ? '錯誤：' : '輸出：', '', fence(p.output));
+        out.push(`**${t('mdTool', { name: p.name })}**${p.summary ? ` — ${p.summary}` : ''}`, '', fence(p.input));
+        if (p.output) out.push('', p.error ? t('mdError') : t('mdOutput'), '', fence(p.output));
       }
     }
   }

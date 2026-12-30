@@ -5,6 +5,7 @@
 const fsp = require('fs').promises;
 const path = require('path');
 const { randomId } = require('../../fsx');
+const { t } = require('../../i18n');
 
 const DEFAULT_DAYS = 30;
 const MANAGED_DIR = { linux: '/etc/claude-code', darwin: '/Library/Application Support/ClaudeCode', win32: 'C:\\Program Files\\ClaudeCode' };
@@ -48,14 +49,14 @@ async function readRetention(claudeDir, managedDir = MANAGED_DIR[process.platfor
 
 /** 把期限寫進使用者設定，其他設定保持原樣。 */
 async function writeRetention(claudeDir, days) {
-  if (!isValid(days)) throw new Error('保留天數必須是 1 以上的整數。');
+  if (!isValid(days)) throw new Error(t('errInvalidRetentionDays'));
   const link = path.join(claudeDir, 'settings.json');
   const file = await fsp.realpath(link).catch(() => link); // 設定檔可能是指向 dotfiles 的符號連結
   const text = await fsp.readFile(file, 'utf8').catch((e) => { if (e.code === 'ENOENT') return null; throw e; });
   let o = {};
   if (text !== null && text.trim()) {
     try { o = JSON.parse(text.replace(BOM, '')); } catch { o = null; }
-    if (!o || typeof o !== 'object' || Array.isArray(o)) throw new Error(`設定檔的格式有誤，請先修正：${link}`);
+    if (!o || typeof o !== 'object' || Array.isArray(o)) throw new Error(t('errInvalidSettingsJson', { p: link }));
   }
   const indent = (/^[ \t]+(?=")/m.exec(text || '') || ['  '])[0];
   const mode = text === null ? 0o600 : (await fsp.stat(file)).mode & 0o777;

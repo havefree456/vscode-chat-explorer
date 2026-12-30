@@ -15,6 +15,7 @@ const { searchEntries } = require('../../search');
 const { makeRewriter, copyTree } = require('./transfer');
 const { pack, archiveName } = require('./pack');
 const { Package } = require('./unpack');
+const { t } = require('../../i18n');
 
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -126,7 +127,7 @@ class ClaudeProvider {
   /** 對話目前的使用狀態（即時查詢，不用上次掃描的結果）。 */
   async state(conv) {
     const st = await fsp.stat(conv.file).catch(() => null);
-    if (!st) throw new Error('對話檔案已不存在，請重新整理。');
+    if (!st) throw new Error(t('errSessionMissing'));
     return (await loadLive(this.dir))(conv.id, st.mtimeMs);
   }
 
@@ -151,9 +152,9 @@ class ClaudeProvider {
   /** 操作前重新確認對話沒有在使用中。force 代表使用者已確認過「無法判斷」的情況。 */
   async assertIdle(conv, force) {
     const state = await this.state(conv);
-    if (state === 'live') throw new Error('這個對話正在 Claude Code 中使用，請先結束它再操作。');
+    if (state === 'live') throw new Error(t('errSessionLive'));
     if (state === 'maybe' && !force) {
-      const e = new Error('無法確定這個對話是否正在使用。');
+      const e = new Error(t('errSessionMaybeLive'));
       e.code = 'MAYBE_LIVE';
       throw e;
     }
@@ -172,7 +173,7 @@ class ClaudeProvider {
         if (rows.some((r) => r.meta.cwds.some((c) => samePath(c, cwd)))) { name = n; break; }
       }
       if (!name) {
-        throw new Error('目的地的路徑太長，無法得知 Claude Code 使用的資料夾名稱。請先在該資料夾執行一次 claude 並送出一則訊息，再重試。');
+        throw new Error(t('errPathTooLong'));
       }
     }
     return { cwd, project: name };
@@ -193,7 +194,7 @@ class ClaudeProvider {
     const destDir = path.join(this.projects, dest.project);
     const file = path.join(destDir, `${newId}.jsonl`);
     const side = path.join(destDir, newId);
-    if (await exists(file) || await exists(side)) throw new Error('目的地已經有相同編號的對話。');
+    if (await exists(file) || await exists(side)) throw new Error(t('errDuplicateIdInDest'));
     await fsp.mkdir(destDir, { recursive: true, mode: 0o700 });
     const tmp = path.join(destDir, `.chat-explorer-${randomId()}`);
     await fsp.mkdir(tmp, { mode: 0o700 });
@@ -221,7 +222,7 @@ class ClaudeProvider {
   async move(conv, folder, { force = false } = {}) {
     await this.assertIdle(conv, force);
     const dest = await this.destination(folder);
-    if (samePath(dest.cwd, conv.folder)) throw new Error('對話已經在這個資料夾中。');
+    if (samePath(dest.cwd, conv.folder)) throw new Error(t('errAlreadyInFolder'));
     if (dest.project === conv.project) return this.reassign(conv, dest);
     const placed = await this.place(conv, dest, conv.id, []);
     const undo = async () => {
@@ -230,7 +231,7 @@ class ClaudeProvider {
     };
     if (placed.changed) {
       await undo();
-      throw new Error('對話在移動途中有新內容寫入，已取消移動。');
+      throw new Error(t('errChangedDuringMove'));
     }
     try {
       await fsp.unlink(conv.file);
@@ -247,7 +248,7 @@ class ClaudeProvider {
    * 移動到編碼後同名的資料夾（例如「作業一」與「作業二」）：檔案位置不變，只改寫其中的工作目錄。
    */
   async reassign(conv, dest) {
-    if (!conv.cwd) throw new Error('這個對話沒有記錄工作目錄，而兩個資料夾在 Claude Code 中使用相同的名稱，無法區分。');
+    if (!conv.cwd) throw new Error(t('errNoCwdSameProject'));
     const rw = await this.rewriter(conv, dest, conv.id);
     const side = conv.file.slice(0, -6);
     const tmp = path.join(path.dirname(conv.file), `.chat-explorer-${randomId()}`);
@@ -257,7 +258,7 @@ class ClaudeProvider {
       const hasSide = await isDir(side);
       if (hasSide) await copyTree(side, path.join(tmp, 'side'), rw);
       const after = await fsp.stat(conv.file);
-      if (after.size !== before.size || after.mtimeMs !== before.mtimeMs) throw new Error('對話在移動途中有新內容寫入，已取消移動。');
+      if (after.size !== before.size || after.mtimeMs !== before.mtimeMs) throw new Error(t('errChangedDuringMove'));
       if (hasSide) {
         await fsp.rename(side, path.join(tmp, 'old'));
         await fsp.rename(path.join(tmp, 'side'), side);
@@ -284,7 +285,7 @@ class ClaudeProvider {
     const dest = await this.destination(folder);
     const id = crypto.randomUUID();
     const same = samePath(dest.cwd, conv.folder);
-    const title = `${conv.title}（副本）`;
+    const title = t('copyTitle', { title: conv.title });
     // 複製到同一個資料夾時改標題，否則清單上會有兩個一模一樣的項目
     const extra = same ? [JSON.stringify({ type: 'custom-title', customTitle: title, sessionId: id })] : [];
     const placed = await this.place(conv, dest, id, extra);

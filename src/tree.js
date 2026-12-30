@@ -5,13 +5,14 @@ const vscode = require('vscode');
 const fsp = require('fs').promises;
 const { mapLimit } = require('./fsx');
 const { SOON_DAYS, daysLeft, expiresSoon, keyOf, buildTree, childFolder, sortedFolders, sumBytes, relativeTime, dateTime, fileSize } = require('./model');
+const { isZh, t } = require('./i18n');
 
 const MIME = 'application/vnd.code.tree.chatexplorer.tree';
-const STATE_TEXT = { live: '使用中', maybe: '可能使用中' };
+const stateText = (state) => (state === 'live' ? t('stateLive') : state === 'maybe' ? t('stateMaybe') : '');
 
 const { TreeItemCollapsibleState: Collapse, ThemeIcon, ThemeColor } = vscode;
 
-const expiryText = (days) => (days ? `${days} 天後清除` : '即將清除');
+const expiryText = (days) => t('expiresInDays', { n: days });
 
 const plain = (s) => new vscode.MarkdownString().appendText(s).value;
 
@@ -21,59 +22,61 @@ function convItem(node, cut) {
   item.id = `c:${node.key}`;
   item.contextValue = `conv.${c.state}`;
   const soon = expiresSoon(c);
-  item.description = [soon && expiryText(daysLeft(c)), relativeTime(c.updatedAt), fileSize(c.bytes), STATE_TEXT[c.state], cut && '已剪下'].filter(Boolean).join(' · ');
+  item.description = [soon && expiryText(daysLeft(c)), relativeTime(c.updatedAt), fileSize(c.bytes), stateText(c.state), cut && t('cutBadge')].filter(Boolean).join(' · ');
   item.iconPath = c.state === 'live'
     ? new ThemeIcon('comment-discussion', new ThemeColor('charts.green'))
-    : new ThemeIcon(c.headless ? 'terminal' : 'comment-discussion', soon ? new ThemeColor('list.warningForeground') : undefined);
+    : new ThemeIcon(c.headless ? 'terminal' : 'comment-discussion', soon ? new ThemeColor('list.errorForeground') : undefined);
   const tip = new vscode.MarkdownString();
   tip.appendMarkdown(`**${plain(c.title)}**\n\n`);
   if (c.firstPrompt && c.firstPrompt !== c.title) tip.appendMarkdown(`${plain(c.firstPrompt.slice(0, 300))}\n\n`);
+  const sizeDetail = c.bytes > c.size ? t('tipSizeBreakdown', { main: fileSize(c.size), side: fileSize(c.bytes - c.size) }) : '';
   tip.appendMarkdown([
-    `- 最後更新：${dateTime(c.updatedAt)}`,
-    `- 建立時間：${dateTime(c.createdAt)}`,
-    `- 占用容量：${fileSize(c.bytes)}${c.bytes > c.size ? `（對話 ${fileSize(c.size)}，附屬檔案 ${fileSize(c.bytes - c.size)}）` : ''}`,
-    c.expiresAt && `- 自動清除：${dateTime(c.expiresAt)}（${expiryText(daysLeft(c))}；繼續對話會重新計算）`,
-    c.branch && `- 分支：${plain(c.branch)}`,
-    c.headless && '- 以 `claude -p` 或 SDK 執行（不會出現在 `/resume` 清單）',
-    c.state === 'maybe' && '- 可能正在使用，或在另一台主機上開啟',
-    `- 編號：\`${c.id}\``,
+    t('tipUpdated', { t: dateTime(c.updatedAt) }),
+    t('tipCreated', { t: dateTime(c.createdAt) }),
+    t('tipSize', { total: fileSize(c.bytes), detail: sizeDetail }),
+    c.expiresAt && t('tipCleanup', { when: dateTime(c.expiresAt), left: expiryText(daysLeft(c)) }),
+    c.branch && t('tipBranch', { b: plain(c.branch) }),
+    c.headless && t('tipHeadless'),
+    c.state === 'maybe' && t('tipMaybeLive'),
+    t('tipId', { id: c.id }),
   ].filter(Boolean).join('\n'));
   item.tooltip = tip;
-  item.command = { command: 'chatExplorer.open', title: '預覽對話', arguments: [node] };
+  item.command = { command: 'chatExplorer.open', title: t('cmdPreviewTitle'), arguments: [node] };
   return item;
 }
 
-function folderItem(node, allFolders) {
+function folderItem(node, allFolders, icons) {
   const root = !node.parent;
   const hasChildren = root || node.count > 0 || (allFolders && !node.missing);
   const item = new vscode.TreeItem(node.name, root ? Collapse.Expanded : hasChildren ? Collapse.Collapsed : Collapse.None);
   item.id = `f:${node.path}`;
   item.contextValue = node.missing ? 'folderMissing' : root ? 'folderRoot' : 'folder';
-  item.description = [node.count ? `${node.count} 個` : '', node.count ? fileSize(node.bytes) : '', node.missing && '資料夾已不存在'].filter(Boolean).join(' · ');
-  item.iconPath = node.missing
-    ? new ThemeIcon('warning', new ThemeColor('list.warningForeground'))
-    : new ThemeIcon(root ? 'root-folder' : 'folder');
-  item.tooltip = node.missing
-    ? `${node.path}\n這個資料夾已被移走或刪除。把對話移動到新的資料夾後，就能在那裡接續。`
-    : node.path;
+  item.description = [node.count ? t('folderCount', { n: node.count }) : '', node.count ? fileSize(node.bytes) : '', node.missing && t('folderMissing')].filter(Boolean).join(' · ');
+  item.iconPath = icons(node.missing ? 'folder-missing' : root ? 'folder-root' : 'folder');
+  item.tooltip = node.missing ? t('folderMissingTip', { p: node.path }) : node.path;
   return item;
 }
 
 /** 樹最上方的提醒：有對話快要被 Claude Code 自動清除。 */
 function noticeItem(node) {
-  const item = new vscode.TreeItem(`${node.count} 個對話 ${SOON_DAYS} 天內會被自動清除`, Collapse.None);
+  const item = new vscode.TreeItem(t('noticeExpiring', { count: node.count, days: SOON_DAYS }), Collapse.None);
   item.id = 'notice';
   item.contextValue = 'notice';
-  item.description = '點此延長';
-  item.iconPath = new ThemeIcon('warning', new ThemeColor('list.warningForeground'));
-  item.tooltip = 'Claude Code 會自動刪除太久沒有更新的對話。點一下可以延長保留期限。';
-  item.command = { command: 'chatExplorer.retention', title: '延長保留期限' };
+  item.description = t('noticeClickExtend');
+  item.iconPath = new ThemeIcon('warning', new ThemeColor('list.errorForeground'));
+  item.tooltip = t('noticeTooltip');
+  item.command = { command: 'chatExplorer.retention', title: t('cmdExtendTitle') };
   return item;
 }
 
 class ChatTree {
-  /** @param {(nodes: any[], target: any) => void} onDrop */
-  constructor(onDrop) {
+  /** @param {vscode.Uri} extensionUri @param {(nodes: any[], target: any) => void} onDrop */
+  constructor(extensionUri, onDrop) {
+    // 資料夾用實心的琥珀色圖示，和線條樣式的對話圖示一眼就能分開
+    this.icons = (name) => ({
+      light: vscode.Uri.joinPath(extensionUri, 'media', `${name}-light.svg`),
+      dark: vscode.Uri.joinPath(extensionUri, 'media', `${name}-dark.svg`),
+    });
     this.onDrop = onDrop;
     this.emitter = new vscode.EventEmitter();
     this.onDidChangeTreeData = this.emitter.event;
@@ -120,7 +123,7 @@ class ChatTree {
 
   getTreeItem(node) {
     if (node.type === 'notice') return noticeItem(node);
-    return node.type === 'conv' ? convItem(node, this.cutKeys.has(node.key)) : folderItem(node, this.allFolders);
+    return node.type === 'conv' ? convItem(node, this.cutKeys.has(node.key)) : folderItem(node, this.allFolders, this.icons);
   }
 
   getParent(node) {
@@ -220,15 +223,15 @@ class SearchTree {
       const item = convItem(node, false);
       item.id = `s:${node.key}`;
       item.collapsibleState = this.nodes.length > 10 ? Collapse.Collapsed : Collapse.Expanded;
-      item.description = `${node.total} 處 · ${node.folder}`;
+      item.description = t('searchMatchesInFolder', { total: node.total, folder: node.folder });
       return item;
     }
     const { match } = node;
     const item = new vscode.TreeItem({ label: match.text, highlights: match.marks }, Collapse.None);
     item.id = `s:${node.parent.key}:${match.index}:${match.part}`;
     item.description = match.label;
-    item.tooltip = `${match.label}${match.ts ? `，${dateTime(match.ts)}` : ''}\n${match.text}`;
-    item.command = { command: 'chatExplorer.openMatch', title: '預覽', arguments: [node] };
+    item.tooltip = `${match.label}${match.ts ? `${isZh() ? '，' : ', '}${dateTime(match.ts)}` : ''}\n${match.text}`;
+    item.command = { command: 'chatExplorer.openMatch', title: t('cmdPreviewTitle'), arguments: [node] };
     return item;
   }
 }
@@ -254,8 +257,8 @@ class TrashTree {
     item.id = e.id;
     item.contextValue = 'trashed';
     item.iconPath = new ThemeIcon('trash');
-    item.description = `${relativeTime(e.deletedAt)}刪除 · ${fileSize(e.bytes)}`;
-    item.tooltip = `${e.title}\n原資料夾：${e.folder}\n刪除時間：${dateTime(e.deletedAt)}\n占用容量：${fileSize(e.bytes)}`;
+    item.description = t('trashDeletedDesc', { rel: relativeTime(e.deletedAt), size: fileSize(e.bytes) });
+    item.tooltip = t('trashTip', { title: e.title, folder: e.folder, when: dateTime(e.deletedAt), size: fileSize(e.bytes) });
     return item;
   }
 }

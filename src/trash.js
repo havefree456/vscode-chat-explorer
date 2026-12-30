@@ -5,6 +5,7 @@
 const fsp = require('fs').promises;
 const path = require('path');
 const { exists, moveEntry, mapLimit, diskSize, randomId } = require('./fsx');
+const { t } = require('./i18n');
 
 class Trash {
   constructor(dir) {
@@ -18,7 +19,7 @@ class Trash {
     const base = path.join(this.dir, id);
     const items = [];
     for (const p of paths) if (await exists(p)) items.push({ from: p, data: String(items.length) });
-    if (!items.length) throw new Error('找不到要刪除的檔案，可能已被其他程式移走。');
+    if (!items.length) throw new Error(t('errTrashNoFiles'));
     await fsp.mkdir(path.join(base, 'data'), { recursive: true, mode: 0o700 });
     const entry = { ...meta, id, deletedAt: Date.now(), items };
     // 先寫清單再搬檔案：就算中途當機，也查得到每個檔案原本的位置
@@ -59,9 +60,9 @@ class Trash {
     const data = path.join(this.dir, entry.id, 'data');
     const items = [];
     for (const it of entry.items) if (await exists(path.join(data, it.data))) items.push(it);
-    if (!items.length) throw new Error('垃圾桶中已沒有這個對話的檔案。');
+    if (!items.length) throw new Error(t('errTrashEmpty'));
     for (const it of items) {
-      if (await exists(it.from)) throw new Error(`原位置已有同名的檔案，無法還原：${it.from}`);
+      if (await exists(it.from)) throw new Error(t('errTrashTargetExists', { p: it.from }));
     }
     const done = [];
     try {
@@ -80,7 +81,7 @@ class Trash {
 
   /** 永久刪除。 */
   async purge(entry) {
-    if (!/^\d+-[0-9a-f]+$/.test(entry.id)) throw new Error('垃圾桶項目編號不正確。');
+    if (!/^\d+-[0-9a-f]+$/.test(entry.id)) throw new Error(t('errTrashBadId'));
     this.cache.delete(entry.id);
     await fsp.rm(path.join(this.dir, entry.id), { recursive: true, force: true });
   }

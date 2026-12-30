@@ -9,6 +9,9 @@ const crypto = require('crypto');
 const { ClaudeProvider } = require('../src/providers/claude');
 const { encode } = require('../src/providers/claude/paths');
 const tar = require('../src/tar');
+const { setLanguage } = require('../src/i18n');
+
+setLanguage('zh-TW');
 
 const WIN = process.platform === 'win32';
 const id = (n) => `${String(n).repeat(8)}-1111-4111-8111-111111111111`;

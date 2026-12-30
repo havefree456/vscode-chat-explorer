@@ -1,8 +1,8 @@
 {
   "name": "chat-explorer",
-  "displayName": "對話總管（Claude Code）",
-  "description": "像檔案總管一樣瀏覽、預覽、移動、複製、刪除 Claude Code CLI 的對話。選一個根目錄，就會列出底下每個資料夾的對話。完全離線。",
-  "version": "0.4.1",
+  "displayName": "%displayName%",
+  "description": "%description%",
+  "version": "0.5.0",
   "publisher": "local",
   "license": "MIT",
   "repository": { "type": "git", "url": "https://github.com/havefree456/vscode-chat-explorer.git" },
@@ -15,59 +15,63 @@
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": "limited",
-      "description": "在不受信任的工作區中，會忽略工作區設定裡的 claude 指令與設定目錄。",
-      "restrictedConfigurations": ["chatExplorer.claude.command", "chatExplorer.claude.configDir"]
+      "description": "%capabilities.untrustedWorkspaces%",
+      "restrictedConfigurations": [
+        "chatExplorer.claude.command",
+        "chatExplorer.claude.configDir",
+        "chatExplorer.copyCommandTemplate"
+      ]
     },
     "virtualWorkspaces": false
   },
   "contributes": {
     "viewsContainers": {
-      "activitybar": [{ "id": "chatExplorer", "title": "對話總管", "icon": "media/icon.svg" }]
+      "activitybar": [{ "id": "chatExplorer", "title": "%viewContainer.title%", "icon": "media/icon.svg" }]
     },
     "views": {
       "chatExplorer": [
-        { "id": "chatExplorer.tree", "name": "對話", "icon": "media/icon.svg", "contextualTitle": "對話總管" },
-        { "id": "chatExplorer.search", "name": "搜尋結果", "icon": "media/icon.svg", "contextualTitle": "對話總管", "when": "chatExplorer.hasSearch" },
-        { "id": "chatExplorer.trash", "name": "垃圾桶", "icon": "media/icon.svg", "contextualTitle": "對話總管", "visibility": "collapsed" }
+        { "id": "chatExplorer.tree", "name": "%view.tree%", "icon": "media/icon.svg", "contextualTitle": "%viewContainer.title%" },
+        { "id": "chatExplorer.search", "name": "%view.search%", "icon": "media/icon.svg", "contextualTitle": "%viewContainer.title%", "when": "chatExplorer.hasSearch" },
+        { "id": "chatExplorer.trash", "name": "%view.trash%", "icon": "media/icon.svg", "contextualTitle": "%viewContainer.title%", "visibility": "collapsed" }
       ]
     },
     "viewsWelcome": [
       {
         "view": "chatExplorer.tree",
-        "contents": "選擇一個根目錄，列出在它底下每個資料夾用過的 Claude Code 對話。\n[選擇根目錄](command:chatExplorer.selectRoot)\n從其他機器帶來了打包檔？\n[解開對話打包檔](command:chatExplorer.unpack)",
+        "contents": "%welcome.tree%",
         "when": "!chatExplorer.hasRoot"
       },
-      { "view": "chatExplorer.trash", "contents": "垃圾桶是空的。" }
+      { "view": "chatExplorer.trash", "contents": "%welcome.trash%" }
     ],
     "commands": [
-      { "command": "chatExplorer.selectRoot", "title": "選擇根目錄…", "category": "對話總管", "icon": "$(root-folder-opened)" },
-      { "command": "chatExplorer.refresh", "title": "重新整理", "category": "對話總管", "icon": "$(refresh)" },
-      { "command": "chatExplorer.find", "title": "尋找對話…", "category": "對話總管", "icon": "$(search)" },
-      { "command": "chatExplorer.pack", "title": "打包根目錄下所有對話…", "category": "對話總管", "icon": "$(archive)" },
-      { "command": "chatExplorer.unpack", "title": "解開對話打包檔…", "category": "對話總管", "icon": "$(package)" },
-      { "command": "chatExplorer.packSelected", "title": "打包選取的對話…", "category": "對話總管", "icon": "$(archive)" },
-      { "command": "chatExplorer.packFolder", "title": "打包此資料夾下的對話…", "category": "對話總管", "icon": "$(archive)" },
-      { "command": "chatExplorer.search", "title": "搜尋對話內容…", "category": "對話總管", "icon": "$(search)" },
-      { "command": "chatExplorer.clearSearch", "title": "清除搜尋結果", "category": "對話總管", "icon": "$(clear-all)" },
-      { "command": "chatExplorer.retention", "title": "設定對話保留期限…", "category": "對話總管", "icon": "$(history)" },
-      { "command": "chatExplorer.showAllFolders", "title": "顯示所有資料夾", "category": "對話總管", "icon": "$(folder)" },
-      { "command": "chatExplorer.showChatFolders", "title": "只顯示有對話的資料夾", "category": "對話總管", "icon": "$(folder-active)" },
-      { "command": "chatExplorer.open", "title": "預覽對話", "category": "對話總管", "icon": "$(open-preview)" },
-      { "command": "chatExplorer.resume", "title": "在終端機繼續對話", "category": "對話總管", "icon": "$(terminal)" },
-      { "command": "chatExplorer.newChat", "title": "在此資料夾開新對話", "category": "對話總管", "icon": "$(add)" },
-      { "command": "chatExplorer.moveTo", "title": "移動到…", "category": "對話總管", "icon": "$(move)" },
-      { "command": "chatExplorer.copyTo", "title": "複製到…", "category": "對話總管", "icon": "$(copy)" },
-      { "command": "chatExplorer.cut", "title": "剪下", "category": "對話總管" },
-      { "command": "chatExplorer.copy", "title": "複製", "category": "對話總管" },
-      { "command": "chatExplorer.paste", "title": "貼上", "category": "對話總管" },
-      { "command": "chatExplorer.rename", "title": "重新命名…", "category": "對話總管", "icon": "$(edit)" },
-      { "command": "chatExplorer.delete", "title": "刪除", "category": "對話總管", "icon": "$(trash)" },
-      { "command": "chatExplorer.export", "title": "匯出成 Markdown…", "category": "對話總管", "icon": "$(export)" },
-      { "command": "chatExplorer.copyResumeCommand", "title": "複製接續指令", "category": "對話總管" },
-      { "command": "chatExplorer.openRaw", "title": "開啟原始檔（JSONL）", "category": "對話總管" },
-      { "command": "chatExplorer.restore", "title": "還原", "category": "對話總管", "icon": "$(discard)" },
-      { "command": "chatExplorer.purge", "title": "永久刪除", "category": "對話總管", "icon": "$(trash)" },
-      { "command": "chatExplorer.emptyTrash", "title": "清空垃圾桶", "category": "對話總管", "icon": "$(clear-all)" }
+      { "command": "chatExplorer.selectRoot", "title": "%cmd.selectRoot%", "category": "%category%", "icon": "$(root-folder-opened)" },
+      { "command": "chatExplorer.refresh", "title": "%cmd.refresh%", "category": "%category%", "icon": "$(refresh)" },
+      { "command": "chatExplorer.find", "title": "%cmd.find%", "category": "%category%", "icon": "$(search)" },
+      { "command": "chatExplorer.pack", "title": "%cmd.pack%", "category": "%category%", "icon": "$(archive)" },
+      { "command": "chatExplorer.unpack", "title": "%cmd.unpack%", "category": "%category%", "icon": "$(package)" },
+      { "command": "chatExplorer.packSelected", "title": "%cmd.packSelected%", "category": "%category%", "icon": "$(archive)" },
+      { "command": "chatExplorer.packFolder", "title": "%cmd.packFolder%", "category": "%category%", "icon": "$(archive)" },
+      { "command": "chatExplorer.search", "title": "%cmd.search%", "category": "%category%", "icon": "$(search)" },
+      { "command": "chatExplorer.clearSearch", "title": "%cmd.clearSearch%", "category": "%category%", "icon": "$(clear-all)" },
+      { "command": "chatExplorer.retention", "title": "%cmd.retention%", "category": "%category%", "icon": "$(history)" },
+      { "command": "chatExplorer.showAllFolders", "title": "%cmd.showAllFolders%", "category": "%category%", "icon": "$(folder)" },
+      { "command": "chatExplorer.showChatFolders", "title": "%cmd.showChatFolders%", "category": "%category%", "icon": "$(folder-active)" },
+      { "command": "chatExplorer.open", "title": "%cmd.open%", "category": "%category%", "icon": "$(open-preview)" },
+      { "command": "chatExplorer.resume", "title": "%cmd.resume%", "category": "%category%", "icon": "$(terminal)" },
+      { "command": "chatExplorer.newChat", "title": "%cmd.newChat%", "category": "%category%", "icon": "$(add)" },
+      { "command": "chatExplorer.moveTo", "title": "%cmd.moveTo%", "category": "%category%", "icon": "$(move)" },
+      { "command": "chatExplorer.copyTo", "title": "%cmd.copyTo%", "category": "%category%", "icon": "$(copy)" },
+      { "command": "chatExplorer.cut", "title": "%cmd.cut%", "category": "%category%" },
+      { "command": "chatExplorer.copy", "title": "%cmd.copy%", "category": "%category%" },
+      { "command": "chatExplorer.paste", "title": "%cmd.paste%", "category": "%category%" },
+      { "command": "chatExplorer.rename", "title": "%cmd.rename%", "category": "%category%", "icon": "$(edit)" },
+      { "command": "chatExplorer.delete", "title": "%cmd.delete%", "category": "%category%", "icon": "$(trash)" },
+      { "command": "chatExplorer.export", "title": "%cmd.export%", "category": "%category%", "icon": "$(export)" },
+      { "command": "chatExplorer.copyResumeCommand", "title": "%cmd.copyResumeCommand%", "category": "%category%", "icon": "$(clippy)" },
+      { "command": "chatExplorer.openRaw", "title": "%cmd.openRaw%", "category": "%category%" },
+      { "command": "chatExplorer.restore", "title": "%cmd.restore%", "category": "%category%", "icon": "$(discard)" },
+      { "command": "chatExplorer.purge", "title": "%cmd.purge%", "category": "%category%", "icon": "$(trash)" },
+      { "command": "chatExplorer.emptyTrash", "title": "%cmd.emptyTrash%", "category": "%category%", "icon": "$(clear-all)" }
     ],
     "keybindings": [
       { "command": "chatExplorer.search", "key": "ctrl+shift+f", "mac": "cmd+shift+f", "when": "focusedView =~ /^chatExplorer\\.(tree|search)$/ && !inputFocus && chatExplorer.hasRoot" },
@@ -150,19 +154,78 @@
       ]
     },
     "configuration": {
-      "title": "對話總管",
+      "title": "%config.title%",
       "properties": {
+        "chatExplorer.language": {
+          "type": "string",
+          "enum": ["en", "zh-TW"],
+          "enumDescriptions": ["%config.language.en%", "%config.language.zh%"],
+          "default": "en",
+          "markdownDescription": "%config.language.desc%"
+        },
+        "chatExplorer.copyCommandTemplate": {
+          "type": "string",
+          "default": "cd {path} && claude --resume {resume-number}",
+          "scope": "machine-overridable",
+          "markdownDescription": "%config.copyCommandTemplate.desc%"
+        },
+        "chatExplorer.preview.fontSize": {
+          "type": "number",
+          "default": 14,
+          "minimum": 11,
+          "maximum": 24,
+          "markdownDescription": "%config.preview.fontSize.desc%"
+        },
+        "chatExplorer.preview.fontFamily": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "%config.preview.fontFamily.desc%"
+        },
+        "chatExplorer.preview.colorTheme": {
+          "type": "string",
+          "enum": ["vscode", "claude-light", "claude-dark", "github-light", "github-dark", "nord", "solarized-light", "terminal"],
+          "enumDescriptions": [
+            "%config.theme.vscode%",
+            "%config.theme.claudeLight%",
+            "%config.theme.claudeDark%",
+            "%config.theme.githubLight%",
+            "%config.theme.githubDark%",
+            "%config.theme.nord%",
+            "%config.theme.solarizedLight%",
+            "%config.theme.terminal%"
+          ],
+          "default": "vscode",
+          "markdownDescription": "%config.preview.colorTheme.desc%"
+        },
+        "chatExplorer.preview.layoutStyle": {
+          "type": "string",
+          "enum": ["editorial", "bubbles", "compact"],
+          "enumDescriptions": [
+            "%config.layout.editorial%",
+            "%config.layout.bubbles%",
+            "%config.layout.compact%"
+          ],
+          "default": "editorial",
+          "markdownDescription": "%config.preview.layoutStyle.desc%"
+        },
+        "chatExplorer.preview.contentWidth": {
+          "type": "integer",
+          "default": 920,
+          "minimum": 0,
+          "maximum": 2400,
+          "markdownDescription": "%config.preview.contentWidth.desc%"
+        },
         "chatExplorer.claude.configDir": {
           "type": "string",
           "default": "",
           "scope": "machine-overridable",
-          "markdownDescription": "Claude Code 的設定目錄。留空時使用環境變數 `CLAUDE_CONFIG_DIR`，沒有設定則為 `~/.claude`。"
+          "markdownDescription": "%config.claude.configDir.desc%"
         },
         "chatExplorer.claude.command": {
           "type": "string",
           "default": "claude",
           "scope": "machine-overridable",
-          "markdownDescription": "在終端機啟動 Claude Code 的指令。不在 `PATH` 中時請填完整路徑，也可以加上固定參數。"
+          "markdownDescription": "%config.claude.command.desc%"
         }
       }
     }
