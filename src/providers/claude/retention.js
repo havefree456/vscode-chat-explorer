@@ -9,12 +9,13 @@ const { randomId } = require('../../fsx');
 const DEFAULT_DAYS = 30;
 const MANAGED_DIR = { linux: '/etc/claude-code', darwin: '/Library/Application Support/ClaudeCode', win32: 'C:\\Program Files\\ClaudeCode' };
 
+const BOM = /^\uFEFF/;
 const isValid = (v) => Number.isInteger(v) && v >= 1;
 
 async function readJson(file) {
   let text;
   try { text = await fsp.readFile(file, 'utf8'); } catch { return undefined; }
-  try { return JSON.parse(text); } catch { return null; }
+  try { return JSON.parse(text.replace(BOM, '')); } catch { return null; }
 }
 
 /** 系統管理者的設定優先於使用者設定；managed-settings.d 中的檔案依名稱順序覆蓋。 */
@@ -53,7 +54,7 @@ async function writeRetention(claudeDir, days) {
   const text = await fsp.readFile(file, 'utf8').catch((e) => { if (e.code === 'ENOENT') return null; throw e; });
   let o = {};
   if (text !== null && text.trim()) {
-    try { o = JSON.parse(text); } catch { o = null; }
+    try { o = JSON.parse(text.replace(BOM, '')); } catch { o = null; }
     if (!o || typeof o !== 'object' || Array.isArray(o)) throw new Error(`設定檔的格式有誤，請先修正：${link}`);
   }
   const indent = (/^[ \t]+(?=")/m.exec(text || '') || ['  '])[0];
@@ -61,7 +62,7 @@ async function writeRetention(claudeDir, days) {
   const tmp = `${file}.${randomId()}.tmp`;
   try {
     await fsp.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
-    await fsp.writeFile(tmp, `${JSON.stringify({ ...o, cleanupPeriodDays: days }, null, indent)}\n`, { mode, flag: 'wx' });
+    await fsp.writeFile(tmp, `${BOM.test(text || '') ? '\uFEFF' : ''}${JSON.stringify({ ...o, cleanupPeriodDays: days }, null, indent)}\n`, { mode, flag: 'wx' });
     await fsp.rename(tmp, file);
   } finally {
     await fsp.rm(tmp, { force: true });

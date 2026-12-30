@@ -30,7 +30,7 @@ class Trash {
       }
     } catch (e) {
       for (const it of done.reverse()) await moveEntry(path.join(base, 'data', it.data), it.from);
-      await fsp.rm(base, { recursive: true, force: true });
+      if (!e.keep) await fsp.rm(base, { recursive: true, force: true });
       throw e;
     }
     return entry;

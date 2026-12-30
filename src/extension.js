@@ -4,12 +4,14 @@ const vscode = require('vscode');
 const os = require('os');
 const path = require('path');
 const { isDir, realPath, relUnder, samePath, mapLimit } = require('./fsx');
-const { SOON_DAYS, daysLeft, keyOf, walkFolders, relativeTime, dateTime, fileSize } = require('./model');
+const { keyOf, walkFolders, relativeTime, dateTime, fileSize } = require('./model');
 const { createProviders } = require('./providers');
 const { parseQuery } = require('./search');
 const { ChatTree, SearchTree, TrashTree } = require('./tree');
 const { Preview } = require('./preview');
 const { toMarkdown } = require('./markdown');
+
+const STARTING_MS = 10000;
 
 const setContext = (key, value) => vscode.commands.executeCommand('setContext', `chatExplorer.${key}`, value);
 const short = (s) => (s.length > 40 ? `${s.slice(0, 40)}…` : s);
@@ -53,7 +55,7 @@ class App {
       vscode.workspace.onDidChangeConfiguration((e) => {
         if (e.affectsConfiguration('chatExplorer')) { this.loadProviders(); this.refresh(); }
       }),
-      vscode.window.onDidCloseTerminal((t) => { for (const [k, v] of this.terminals) if (v === t) this.terminals.delete(k); }),
+      vscode.window.onDidCloseTerminal((t) => { for (const [k, v] of this.terminals) if (v.terminal === t) this.terminals.delete(k); }),
     );
     this.registerCommands();
     this.refresh();
@@ -109,7 +111,7 @@ class App {
     each('delete', (c) => this.remove(c));
     single('export', (c) => this.export(c));
     single('copyResumeCommand', async (c) => {
-      await vscode.env.clipboard.writeText(this.provider(c).resumeCommand(c));
+      await vscode.env.clipboard.writeText(this.provider(c).portableCommand(c));
       vscode.window.setStatusBarMessage('已複製接續指令', 3000);
     });
     single('openRaw', (c) => vscode.commands.executeCommand('vscode.open', vscode.Uri.file(c.file)));
@@ -163,7 +165,7 @@ class App {
         this.again = false;
         await vscode.window.withProgress({ location: { viewId: 'chatExplorer.tree' } }, () => this.scan());
       } while (this.again);
-    })().catch((e) => vscode.window.showErrorMessage(`無法讀取對話清單：${e.message}`)).finally(() => {
+    })().catch((e) => { vscode.window.showErrorMessage(`無法讀取對話清單：${e.message}`); }).finally(() => {
       this.refreshing = null;
       this.lastRefresh = Date.now();
     });
@@ -281,6 +283,7 @@ class App {
 
   async paste(folder) {
     if (!this.clipboard || !folder) return;
+    if (folder.missing) throw new Error(`資料夾已不存在：${folder.path}`);
     const { cut, convs } = this.clipboard;
     if (cut) this.setClipboard(null);
     await this.transfer(convs, folder.path, cut);
@@ -347,7 +350,7 @@ class App {
 
   followPreview(before, after) {
     const c = this.preview.conv;
-    if (c && c.id === before.id && c.provider === before.provider) this.preview.update(after);
+    if (c && keyOf(c) === keyOf(before)) this.preview.update(after);
   }
 
   revealConv(conv) {
@@ -441,7 +444,7 @@ class App {
       { label: '90 天', days: 90 }, { label: '1 年', description: '365 天', days: 365 }, { label: '10 年', description: '3650 天，幾乎等於不清除', days: 3650 }, custom,
     ], {
       title: '設定對話保留期限',
-      placeHolder: now.source === 'invalid' ? '目前的設定有誤，Claude Code 會暫停清除' : `目前超過 ${now.days} 天沒有更新的對話會被自動刪除`,
+      placeHolder: now.source === 'invalid' ? '目前的設定無效，Claude Code 已暫停清除；設定後會恢復' : `目前超過 ${now.days} 天沒有更新的對話會被自動刪除`,
     });
     if (!pick) return;
     let { days } = pick;
@@ -452,17 +455,20 @@ class App {
       if (v === undefined) return;
       days = Number(v);
     }
-    // 縮短期限會讓更多對話被刪除，先說明影響
-    const shift = (days - now.days) * 86400e3;
-    const lost = [...this.tree.index.values()].filter(({ conv: c }) => c.provider === p.id && c.expiresAt && daysLeft({ expiresAt: c.expiresAt + shift }) === 0);
-    if (days < now.days && lost.length) {
-      const yes = '仍要縮短';
-      const a = await vscode.window.showWarningMessage(`縮短為 ${days} 天後，${lost.length} 個對話會被刪除`, { modal: true, detail: 'Claude Code 下次清理時會直接刪除，無法從垃圾桶還原。其他根目錄底下的對話也適用同樣的期限。' }, yes);
+    // 期限適用於所有資料夾，所以要計算全部的對話，不能只看目前的根目錄。
+    // 縮短期限，或讓暫停中的清除恢復，都會刪掉原本留得住的對話，先說明影響
+    const expired = await p.countOlderThan(days);
+    if (expired && (now.source === 'invalid' || days < now.days)) {
+      const yes = '仍要設定';
+      const a = await vscode.window.showWarningMessage(`設為 ${days} 天後，${expired} 個對話會被刪除`, {
+        modal: true,
+        detail: `${now.source === 'invalid' ? '目前的設定無效，Claude Code 已暫停清除，設定後會恢復。' : ''}所有資料夾中超過 ${days} 天沒有更新的對話，會在 Claude Code 下次清理時直接刪除，無法從垃圾桶還原。`,
+      }, yes);
       if (a !== yes) return;
     }
     await p.setRetention(days);
     await this.refresh();
-    vscode.window.showInformationMessage(`保留期限已設為 ${days} 天，適用於所有資料夾的對話。已經開著的 Claude Code 請重新啟動，以確保套用。`);
+    vscode.window.showInformationMessage(`保留期限已設為 ${days} 天，適用於所有資料夾的對話。${expired ? `有 ${expired} 個對話已超過這個期限，仍會被清除。` : ''}已經開著的 Claude Code 請重新啟動，以確保套用。`);
   }
 
   async rename(conv) {
@@ -511,22 +517,31 @@ class App {
       if (a) await this.pickAndTransfer([conv], true);
       return;
     }
-    if (conv.state === 'live') {
-      const own = this.terminals.get(conv.id);
-      if (own) return own.show();
+    const p = this.provider(conv);
+    const own = this.terminals.get(conv.id);
+    // 剛開啟的終端機可能還沒登記為使用中
+    if (own && Date.now() - own.since < STARTING_MS) return own.terminal.show();
+    // 清單上的狀態是上次掃描的結果，開啟前要重新查詢
+    const state = await p.state(conv);
+    if (state === 'live' && own) return own.terminal.show();
+    if (state !== 'idle') {
       const yes = '仍要開啟';
-      const a = await vscode.window.showWarningMessage('這個對話已在另一個終端機中開啟', { modal: true, detail: '同時接續同一個對話，兩邊的內容會混在一起。' }, yes);
+      const show = '切換到終端機';
+      const a = await vscode.window.showWarningMessage(state === 'live' ? '這個對話已在另一個終端機中開啟' : '無法確定這個對話是否正在使用', {
+        modal: true,
+        detail: `${state === 'live' ? '' : '可能正在其他終端機或另一台主機上開啟，也可能是上次沒有正常結束。'}同時接續同一個對話，兩邊的內容會分岔，之後只接得到其中一邊。`,
+      }, ...(own ? [show] : []), yes);
+      if (a === show) return own.terminal.show();
       if (a !== yes) return;
     }
-    const t = this.terminal(short(conv.title), conv.folder, this.provider(conv).resumeCommand(conv));
-    this.terminals.set(conv.id, t);
+    this.terminals.set(conv.id, { terminal: this.terminal(p, short(conv.title), conv.folder, p.resumeCommand(conv)), since: Date.now() });
   }
 
   async newChat(folder) {
     if (!folder) return;
     if (!(await isDir(folder.path))) throw new Error(`資料夾已不存在：${folder.path}`);
     const p = await this.pickProvider([...this.providers.values()], '使用哪個工具開新對話？');
-    if (p) this.terminal(folder.name, folder.path, p.newCommand());
+    if (p) this.terminal(p, folder.name, folder.path, p.newCommand());
   }
 
   /** 只有一個供應者時直接使用，不必詢問。 */
@@ -555,8 +570,10 @@ class App {
     if (!p) return;
     const mine = convs.filter((c) => c.provider === p.id);
     let keepFolders = false;
-    // 選取的對話都在同一個資料夾時，沒有結構可言，不必詢問
-    if (!chosen || new Set(mine.map((c) => c.folder)).size > 1) {
+    if (chosen && new Set(mine.map((c) => c.folder)).size === 1) {
+      // 選取的對話都在同一個資料夾：沒有結構可言，不必詢問，並以該資料夾作為根目錄
+      forms = [mine[0].folder];
+    } else {
       const memory = chosen ? '' : '包含專案記憶。';
       const layout = await vscode.window.showQuickPick([
         { label: '不保留資料夾結構', description: '預設', detail: `解開時，所有對話放進同一個資料夾。${memory && '不含專案記憶。'}`, keepFolders: false },
@@ -590,7 +607,7 @@ class App {
     }
     const live = mine.filter((c) => c.state === 'live').length;
     vscode.window.showInformationMessage(
-      `已打包 ${result.conversations} 個對話（${fileSize(result.size)}）到 ${uri.fsPath}。${live ? `其中 ${live} 個正在使用，只包含到目前為止的內容。` : ''}檔案含有完整的對話內容，請妥善保管。`,
+      `已打包 ${result.conversations} 個對話（${fileSize(result.size)}）到 ${uri.fsPath}。${live ? `其中 ${live} 個正在使用，只包含到目前為止的內容。` : ''}檔案含有完整的對話內容，請妥善保管。${result.memoryOnly ? `另外收入了 ${result.memoryOnly} 個已沒有對話的資料夾的專案記憶。` : ''}`,
     );
   }
 
@@ -634,10 +651,11 @@ class App {
     if (!folder) return;
 
     const plan = await vscode.window.withProgress({ location: vscode.ProgressLocation.Notification, title: '正在比對現有的對話' }, () => pkg.plan(folder));
-    if (plan.same === info.conversations) {
+    if (plan.same === info.conversations && !plan.fill) {
       vscode.window.showInformationMessage(`這${count}都已經在 ${folder}，不需要解開。`);
       return;
     }
+    if (plan.blocked.length === info.conversations) throw new Error(`無法解開到 ${plan.blocked[0].folder}：${plan.blocked[0].reason}`);
     const lines = [
       `來源：${[info.user, info.host].filter(Boolean).join('@')} 的 ${info.root}${info.createdAt ? `，${dateTime(info.createdAt)} 打包` : ''}`,
       `解開後約 ${fileSize(info.bytes)}`,
@@ -645,13 +663,15 @@ class App {
       plan.create && `新增 ${plan.create} 個`,
       plan.update && `更新 ${plan.update} 個（打包檔的內容比較新）`,
       plan.same && `已是最新 ${plan.same} 個，不會變更`,
+      plan.same && plan.fill && `補上缺少的附屬資料 ${plan.fill} 項（工具輸出、專案記憶、輸入歷史等）`,
       plan.clash && `重複 ${plan.clash} 個：這台機器上已有相同的對話，但內容不同、位於其他資料夾或正在使用`,
+      plan.blocked.length && `\n有 ${plan.blocked.length} 個無法解開，因為路徑太長：${plan.blocked[0].folder}\n請先在該資料夾用 claude 送出一則訊息，再解開一次`,
       plan.missing.length && `\n有 ${plan.missing.length} 個子資料夾不存在，其中的對話要等資料夾建立後才能繼續，例如 ${plan.missing[0]}`,
     ].filter((l) => l !== 0 && l !== false && l !== undefined);
     const go = '解開';
     const skip = '略過重複的';
     const both = '重複的另存副本';
-    const fresh = plan.create + plan.update;
+    const fresh = plan.create + plan.update + (plan.same ? plan.fill : 0);
     const buttons = plan.clash ? [...(fresh ? [skip] : []), both] : [go];
     const answer = await vscode.window.showInformationMessage(`要把${count}解開到「${path.basename(folder) || folder}」嗎？`, { modal: true, detail: lines.join('\n') }, ...buttons);
     if (!answer) return;
@@ -668,16 +688,18 @@ class App {
     if (!this.root) await this.setRoot(folder);
     const node = r.files.map((f) => this.tree.index.get(keyOf({ provider: pkg.provider.id, file: f }))).find(Boolean);
     if (node) this.revealConv(node.conv);
-    const parts = [r.created && `新增 ${r.created} 個`, r.updated && `更新 ${r.updated} 個`, r.copied && `另存副本 ${r.copied} 個`, r.skipped && `略過 ${r.skipped} 個`].filter(Boolean);
+    const parts = [r.created && `新增 ${r.created} 個`, r.updated && `更新 ${r.updated} 個`, r.copied && `另存副本 ${r.copied} 個`, r.skipped && `略過 ${r.skipped} 個`, r.filled && `補上附屬資料 ${r.filled} 項`].filter(Boolean);
     const notes = [
+      r.changed && `有 ${r.changed} 個對話在確認期間有新內容或正在使用，沒有覆寫，已改為${answer === both ? '另存副本' : '略過'}。`,
+      r.blocked && `${r.blocked} 個對話因路徑太長而沒有解開。`,
       r.keptMemory && `${r.keptMemory} 個專案記憶檔與現有的不同，已保留現有的。`,
       r.refreshed && `其中 ${r.refreshed} 個很久沒更新，已更新時間以免被 Claude Code 自動清除。`,
     ].filter(Boolean);
-    vscode.window.showInformationMessage(`已解開到 ${folder}：${parts.join('、')}。${notes.join('')}`);
+    vscode.window.showInformationMessage(`已解開到 ${folder}：${parts.join('、') || '沒有需要寫入的內容'}。${notes.join('')}`);
   }
 
-  terminal(name, cwd, command) {
-    const t = vscode.window.createTerminal({ name, cwd, iconPath: new vscode.ThemeIcon('comment-discussion') });
+  terminal(provider, name, cwd, command) {
+    const t = vscode.window.createTerminal({ name, cwd, env: provider.env, iconPath: new vscode.ThemeIcon('comment-discussion') });
     t.show();
     t.sendText(command);
     return t;

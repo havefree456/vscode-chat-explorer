@@ -12,7 +12,7 @@ const zlib = require('zlib');
 const crypto = require('crypto');
 const { isUtf8 } = require('buffer');
 const { pipeline } = require('stream/promises');
-const { exists, isDir, realPath, rewriteLines, randomId } = require('../../fsx');
+const { exists, isDir, realPath, rewriteLines, placeFile, randomId } = require('../../fsx');
 const { readTar } = require('../../tar');
 const { UUID, MAX_NAME, encode } = require('./paths');
 const { loadLive } = require('./live');
@@ -83,6 +83,15 @@ function pathRewriter(paths, names) {
   if (!rules.length) return null;
   const re = new RegExp(rules.map(([, , p]) => `(${p})`).join('|'), 'g');
   return (s) => s.replace(re, (...m) => rules[m.slice(1, rules.length + 1).findIndex((g) => g !== undefined)][1]);
+}
+
+/** 依對應表換算路徑；不在任何一項底下時回傳 null。 */
+function mapPath(maps, p) {
+  for (const [from, to] of maps) {
+    if (p === from) return to;
+    if (p.startsWith(from) && /[\\/]/.test(p[from.length])) return path.join(to, ...p.slice(from.length + 1).split(/[\\/]/));
+  }
+  return null;
 }
 
 class Package {
@@ -160,7 +169,7 @@ class Package {
     for (const [rel, meta] of Object.entries(m.files || {})) {
       const f = this.found.get(`data/${rel}`);
       if (!f || f.sha256 !== meta.sha256) bad.push(rel);
-      else this.files.set(rel, { ...f, mtime: Number(meta.mtime) || 0, mode: (Number(meta.mode) & 0o777) | 0o600 });
+      else this.files.set(rel, { ...f, mtime: Number(meta.mtime) || 0, mode: (Number(meta.mode) & 0o700) | 0o600 }); // 對話內容只給自己讀取
     }
     const history = this.found.get('history.jsonl');
     if (m.history_sha256 && (!history || history.sha256 !== m.history_sha256)) bad.push('history.jsonl');
@@ -181,7 +190,10 @@ class Package {
       // 沒有任何訊息的對話不會出現在清單上，也不必還原
       const { raw, size } = this.files.get(rel);
       const meta = await readMeta(raw, { size });
-      if (meta.hasMessages || meta.lastPrompt) this.sessions.push({ id: name.slice(0, -6), project, rel });
+      if (!meta.hasMessages && !meta.lastPrompt) continue;
+      const id = name.slice(0, -6);
+      const origin = m.origins && m.origins[id];
+      this.sessions.push({ id, project, rel, origin: typeof origin === 'string' ? trimSep(origin) : null });
     }
     if (!this.sessions.length) throw new Error('這個打包檔裡沒有對話。');
     const s = m.source;
@@ -192,107 +204,182 @@ class Package {
       user: s.user || '',
       root: s.root || '',
       createdAt: Date.parse(m.created_at) || 0,
-      keepFolders: m.projects.some((p) => p.rel),
+      keepFolders: m.projects.some((p) => p.rel || p.rel === null),
     };
   }
 
   /**
-   * 比對目的地，回傳 { create, update, same, clash, missing }。
+   * 比對目的地，回傳 { create, update, same, clash, blocked, fill, missing }。
    *   clash   這台機器上已有相同編號、但內容不同或位於其他資料夾的對話
+   *   blocked 路徑太長而無法放置的對話所屬的資料夾
+   *   fill    已有的對話中缺少、可以補上的附屬資料個數
    *   missing 目的地底下不存在的子資料夾
    */
   async plan(folder) {
-    const { provider, manifest } = this;
-    const source = manifest.source;
-    const forms = (Array.isArray(source.root_forms) && source.root_forms.length ? source.root_forms : [source.root]).filter((f) => typeof f === 'string' && f);
-    const dst = await realPath(folder);
-    this.dst = dst;
+    const { provider } = this;
+    const source = this.manifest.source;
+    this.roots = (Array.isArray(source.root_forms) && source.root_forms.length ? source.root_forms : [source.root])
+      .filter((f) => typeof f === 'string' && f).map((f) => trimSep(f) || f);
+    this.dst = await realPath(folder);
     this.names = new Map();
     const missing = [];
+    const blocked = new Map(); // 專案名稱 → { folder, reason }
     for (const p of this.projects.values()) {
       if (typeof p.rel !== 'string') {
-        // 只有記憶、沒有對話的專案，只能依名稱換算
-        this.names.set(p.name, encode(trimSep(dst)) + p.name.slice(encode(trimSep(p.root_form || source.root)).length));
+        // 只有記憶、沒有對話，而且資料夾已不存在的專案，只能依名稱換算
+        this.names.set(p.name, encode(trimSep(this.dst)) + p.name.slice(encode(trimSep(p.root_form || source.root)).length));
         continue;
       }
-      const target = path.join(dst, ...p.rel.split('/'));
-      this.names.set(p.name, encode(target).length > MAX_NAME ? (await provider.destination(target)).project : encode(target));
+      const target = path.join(this.dst, ...p.rel.split('/'));
+      try {
+        this.names.set(p.name, encode(target).length > MAX_NAME ? (await provider.destination(target)).project : encode(target));
+      } catch (e) {
+        blocked.set(p.name, { folder: target, reason: e.message });
+        continue;
+      }
       if (p.rel && !(await isDir(target))) missing.push(target);
     }
 
     // 來源根目錄在這台機器上不存在，代表換了機器：對話內容中的舊路徑也一併換掉。
     // 仍存在時，內容提到的檔案都還在原處，只改定位用的欄位
-    let here = false;
-    for (const f of forms) here = here || await isDir(f);
-    const maps = [[source.claude_dir, provider.dir]];
-    if (!here) maps.unshift(...forms.map((f) => [f, dst]));
-    if (!here) maps.push([source.home, os.homedir()]);
-    this.sub = pathRewriter(normalizeMaps(maps), [...this.names]);
-    this.forms = forms.map(trimSep).filter((f) => f !== trimSep(dst));
+    this.here = false;
+    for (const f of this.roots) this.here = this.here || await isDir(f);
+    this.contexts = new Map();
+    this.base = await this.context(null);
+    this.group();
 
     const located = new Set();
-    for (const p of await fsp.readdir(provider.projects).catch(() => [])) {
+    for (const p of await provider.scanner.names()) {
       for (const n of await fsp.readdir(path.join(provider.projects, p)).catch(() => [])) if (n.endsWith('.jsonl')) located.add(n.slice(0, -6));
     }
-    const live = await loadLive(provider.dir);
-    const counts = { create: 0, update: 0, same: 0, clash: 0, missing };
+    const counts = { create: 0, update: 0, same: 0, clash: 0, blocked: [], fill: 0, missing };
     for (const s of this.sessions) {
-      const file = path.join(provider.projects, this.names.get(s.project), `${s.id}.jsonl`);
-      const st = await fsp.stat(file).catch(() => null);
-      s.sameFolder = !!st;
-      if (st) {
+      if (blocked.has(s.project)) {
+        s.status = 'blocked';
+        counts.blocked.push(blocked.get(s.project));
+        continue;
+      }
+      s.context = await this.context(s.origin);
+      s.file = path.join(provider.projects, this.names.get(s.project), `${s.id}.jsonl`);
+      s.sameFolder = await exists(s.file);
+      if (s.sameFolder) {
         const tmp = path.join(this.staging, 'compare');
-        await this.write(s.rel, tmp, null);
-        const c = await compareFiles(file, tmp);
+        await this.write(s.rel, tmp, { context: s.context });
+        const c = await compareFiles(s.file, tmp);
         await fsp.rm(tmp);
         // 這裡的內容比較新或相同就不必動；只是打包檔的前段時可以安全更新，除非正在使用
-        s.status = c === 'same' || c === 'longer' ? 'same' : c === 'prefix' && live(s.id, st.mtimeMs) === 'idle' ? 'update' : 'clash';
+        s.status = c === 'same' || c === 'longer' ? 'same' : c === 'prefix' && await this.idle(s) ? 'update' : 'clash';
       } else {
         s.status = located.has(s.id) ? 'clash' : 'create';
       }
       located.add(s.id);
       counts[s.status]++;
     }
+
+    const ids = new Map(this.sessions.map((s) => [s.id, s.status === 'same' ? s.id : null]));
+    const wanted = [...this.shared, ...this.sessions.filter((s) => s.status === 'same').flatMap((s) => this.attachments(s, s.id))];
+    for (const [, dest] of wanted) if (!(await exists(dest))) counts.fill++;
+    counts.fill += (await this.historyLines(ids)).length;
     return counts;
   }
 
-  /** 舊根目錄底下的 cwd 換成目的地底下的對應路徑；不在根目錄底下時回傳 null。 */
-  mapCwd(cwd) {
-    for (const f of this.forms) {
-      if (cwd === f) return this.dst;
-      if (cwd.startsWith(f) && /[\\/]/.test(cwd[f.length])) return path.join(this.dst, ...cwd.slice(f.length + 1).split(/[\\/]/));
+  /**
+   * 路徑換算規則 { sub, cwds, hints }。origin 是不保留結構的打包檔中，對話原本的資料夾：
+   * 它對應目的地本身，其他路徑則依目的地與原根目錄的關係推算。
+   */
+  async context(origin) {
+    if (this.contexts.has(origin)) return this.contexts.get(origin);
+    const { dst, roots, here } = this;
+    const source = this.manifest.source;
+    let root = dst; // 原根目錄對應的位置；無法得知時為 null
+    const rel = origin === null ? null : roots.map((f) => mapPath([[f, '.']], origin)).find((x) => x !== null);
+    if (rel && rel !== '.') {
+      if (dst.endsWith(path.sep + rel)) root = dst.slice(0, -rel.length - 1) || path.sep;
+      else if (!(await isDir(path.join(dst, rel)))) root = null;
     }
-    return null;
+    const maps = [[source.claude_dir, this.provider.dir]];
+    if (!here) {
+      maps.unshift(...(root ? roots.map((f) => [f, root]) : [[origin, dst]]));
+      maps.push([source.home, os.homedir()]);
+    }
+    const cwds = origin === null ? roots.map((f) => [f, dst]) : [[origin, dst], ...(root && !here ? roots.map((f) => [f, root]) : [])];
+    cwds.sort((a, b) => b[0].length - a[0].length);
+    const context = {
+      sub: pathRewriter(normalizeMaps(maps), [...this.names]),
+      cwds,
+      hints: cwds.flatMap(([f]) => ['cwd', 'relocatedCwd'].map((k) => `"${k}":${JSON.stringify(f).slice(0, -1)}`)),
+    };
+    this.contexts.set(origin, context);
+    return context;
   }
 
-  line(buf) {
-    let raw = buf;
-    if (this.sub) {
-      const before = buf.toString('utf8');
-      const after = this.sub(before);
-      if (after !== before) raw = Buffer.from(after, 'utf8');
+  /** 依對話分組附屬檔案；shared 是與個別對話無關的 [封存內的相對路徑, 目的地]。 */
+  group() {
+    const { provider } = this;
+    this.extras = new Map();
+    this.shared = [];
+    for (const rel of this.files.keys()) {
+      const parts = rel.split('/');
+      let id = null;
+      if (parts[0] === 'projects' && parts.length > 3 && UUID.test(parts[2])) id = `${parts[1]}/${parts[2]}`;
+      else if (/^(file-history|tasks)$/.test(parts[0]) && parts.length > 2) id = parts[1];
+      else if (parts[0] === 'todos' && parts.length === 2) id = parts[1].slice(0, 36);
+      else if (/^(plans|paste-cache)$/.test(parts[0]) && parts.length === 2) this.shared.push([rel, path.join(provider.dir, ...parts)]);
+      else if (parts[0] === 'projects' && parts[2] === 'memory' && parts.length > 3 && this.names.has(parts[1])) {
+        this.shared.push([rel, path.join(provider.projects, this.names.get(parts[1]), ...parts.slice(2))]);
+      }
+      if (!id) continue;
+      if (!this.extras.has(id)) this.extras.set(id, []);
+      this.extras.get(id).push(rel);
     }
-    if (this.forms.some((f) => raw.includes(`"cwd":${JSON.stringify(f).slice(0, -1)}`))) {
+  }
+
+  /** 對話的附屬檔案 [封存內的相對路徑, 目的地]；id 是寫入後的編號。 */
+  attachments(s, id) {
+    const { provider } = this;
+    const side = (this.extras.get(`${s.project}/${s.id}`) || [])
+      .map((rel) => [rel, path.join(provider.projects, this.names.get(s.project), id, ...rel.split('/').slice(3))]);
+    return side.concat((this.extras.get(s.id) || []).map((rel) => {
+      const [cat, , ...rest] = rel.split('/');
+      return [rel, cat === 'todos' ? path.join(provider.dir, cat, rel.slice(6).split(s.id).join(id)) : path.join(provider.dir, cat, id, ...rest)];
+    }));
+  }
+
+  /** 目的地的對話目前確定沒有在使用。 */
+  async idle(s) {
+    const st = await fsp.stat(s.file).catch(() => null);
+    return !!st && (await loadLive(this.provider.dir))(s.id, st.mtimeMs) === 'idle';
+  }
+
+  line(buf, { sub, cwds, hints }) {
+    const before = buf.toString('utf8');
+    let after = sub ? sub(before) : before;
+    if (hints.some((h) => before.includes(h))) {
       try {
-        const o = JSON.parse(raw.toString('utf8'));
-        const cwd = typeof o.cwd === 'string' ? this.mapCwd(o.cwd) : null;
-        if (cwd) return Buffer.from(JSON.stringify({ ...o, cwd }), 'utf8');
+        const old = JSON.parse(before);
+        const o = JSON.parse(after);
+        let changed = false;
+        for (const k of ['cwd', 'relocatedCwd']) {
+          const want = typeof old[k] === 'string' ? mapPath(cwds, old[k]) : null;
+          if (want !== null && o[k] !== want) { o[k] = want; changed = true; }
+        }
+        if (changed) after = JSON.stringify(o);
       } catch { /* 不完整的行保持原樣 */ }
     }
-    return raw;
+    return after === before ? buf : Buffer.from(after, 'utf8');
   }
 
   /** 把打包檔中的一個檔案改寫後寫到 out。copy 是換新編號用的改寫器。 */
-  async write(rel, out, copy, extra = []) {
+  async write(rel, out, { context = this.base, copy = null } = {}) {
     const f = this.files.get(rel);
     const verbatim = /^(file-history|paste-cache)\//.test(rel) || (!isLog(rel) && f.size > MAX_TEXT);
     if (!verbatim && isLog(rel)) {
-      await rewriteLines(f.raw, out, (buf, terminated) => (copy ? copy.line(this.line(buf), terminated) : this.line(buf)), extra);
+      await rewriteLines(f.raw, out, (buf, terminated) => (copy ? copy.line(this.line(buf, context), terminated) : this.line(buf, context)));
     } else {
       let data = verbatim ? null : await fsp.readFile(f.raw);
-      if (data && (this.sub || copy) && isUtf8(data)) {
+      if (data && (context.sub || copy) && isUtf8(data)) {
         const before = data.toString('utf8');
-        let after = this.sub ? this.sub(before) : before;
+        let after = context.sub ? context.sub(before) : before;
         if (copy && rel.endsWith('.json')) after = copy.text(after);
         if (after !== before) data = after;
       }
@@ -305,109 +392,138 @@ class Package {
 
   /**
    * 寫入 plan() 的結果。copyClashes 為真時，把 clash 的對話另存成新編號的副本，否則略過。
-   * 可以重複執行：已經寫入的下次會視為相同。
+   * 可以重複執行：已經寫入的下次會視為相同，只補上缺少的附屬資料。
    */
   async apply({ copyClashes = false, onProgress = () => {} } = {}) {
     const { provider } = this;
-    const result = { created: 0, updated: 0, copied: 0, skipped: 0, same: 0, keptMemory: 0, refreshed: 0, files: [] };
+    const result = { created: 0, updated: 0, copied: 0, skipped: 0, same: 0, changed: 0, blocked: 0, filled: 0, keptMemory: 0, refreshed: 0, files: [] };
     const stage = path.join(this.staging, 'stage');
-    await fsp.mkdir(stage, { mode: 0o700 });
+    await fsp.mkdir(stage, { recursive: true, mode: 0o700 });
+    const installed = [];
     /** 改寫後放到正式位置；已存在時依 overwrite 決定，回傳是否有寫入。 */
-    const install = async (rel, dest, { overwrite = false, copy = null, extra } = {}) => {
+    const install = async ([rel, dest], { overwrite = false, ...options } = {}) => {
       if (!overwrite && await exists(dest)) return false;
       const tmp = path.join(stage, randomId());
-      await this.write(rel, tmp, copy, extra);
+      await this.write(rel, tmp, options);
       await fsp.mkdir(path.dirname(dest), { recursive: true, mode: 0o700 });
-      await fsp.rename(tmp, dest);
+      await placeFile(tmp, dest);
+      installed.push(dest);
       return true;
     };
 
-    // 依對話分組附屬檔案，避免每個對話都走訪全部檔案
-    const extras = new Map();
-    const shared = [];
-    for (const rel of this.files.keys()) {
-      const parts = rel.split('/');
-      let id = null;
-      if (parts[0] === 'projects' && parts.length > 3 && UUID.test(parts[2])) id = `${parts[1]}/${parts[2]}`;
-      else if (/^(file-history|tasks)$/.test(parts[0]) && parts.length > 2) id = parts[1];
-      else if (parts[0] === 'todos' && parts.length === 2) id = parts[1].slice(0, 36);
-      else if (/^(plans|paste-cache)$/.test(parts[0]) ? parts.length === 2 : parts[0] === 'projects' && parts[2] === 'memory' && parts.length > 3) shared.push(rel);
-      if (id) extras.set(id, [...(extras.get(id) || []), rel]);
-    }
+    /** 新增或另存副本。主檔最後才放：中途失敗時清單上不會出現不完整的對話。 */
+    const create = async (s, id) => {
+      const project = this.names.get(s.project);
+      const copy = id === s.id ? null : makeRewriter({ oldCwd: null, newCwd: '', oldProject: project, newProject: project, oldId: s.id, newId: id });
+      const main = path.join(provider.projects, project, `${id}.jsonl`);
+      for (const a of this.attachments(s, id)) await install(a, { context: s.context, copy });
+      const tmp = path.join(stage, randomId());
+      await this.write(s.rel, tmp, { context: s.context, copy });
+      await fsp.mkdir(path.dirname(main), { recursive: true, mode: 0o700 });
+      await placeFile(tmp, main);
+      if (copy && s.sameFolder) await this.markCopy(main, id);
+      result.files.push(main);
+    };
+
+    /** 更新成較新的版本。確認視窗開著時對話可能又有新內容，所以覆寫前重新檢查；不能更新時回傳 false。 */
+    const update = async (s) => {
+      const tmp = path.join(stage, randomId());
+      await this.write(s.rel, tmp, { context: s.context });
+      const safe = async () => await exists(s.file) && await compareFiles(s.file, tmp) === 'prefix' && await this.idle(s);
+      if (await safe()) {
+        for (const a of this.attachments(s, s.id)) await install(a, { context: s.context, overwrite: !a[0].startsWith('file-history/') });
+        if (await safe()) {
+          await placeFile(tmp, s.file);
+          result.files.push(s.file);
+          return true;
+        }
+      }
+      await fsp.rm(tmp, { force: true });
+      return false;
+    };
 
     const ids = new Map(); // 原編號 → 寫入後的編號；略過的為 null
     let n = 0;
     for (const s of this.sessions) {
-      const action = s.status === 'clash' ? (copyClashes ? 'copy' : 'skip') : s.status;
-      if (action === 'skip') { result.skipped++; if (!ids.has(s.id)) ids.set(s.id, null); }
-      if (action === 'same') { result.same++; ids.set(s.id, s.id); }
-      if (action !== 'skip' && action !== 'same') {
-        const project = this.names.get(s.project);
-        const id = action === 'copy' ? crypto.randomUUID() : s.id;
-        const copy = action === 'copy' ? makeRewriter({ oldCwd: null, newCwd: '', oldProject: project, newProject: project, oldId: s.id, newId: id }) : null;
-        const overwrite = action === 'update';
-        const dir = path.join(provider.projects, project);
-        const main = path.join(dir, `${id}.jsonl`);
-        const side = extras.get(`${s.project}/${s.id}`) || [];
-        for (const rel of side) await install(rel, path.join(dir, id, ...rel.split('/').slice(3)), { overwrite, copy });
-        for (const rel of extras.get(s.id) || []) {
-          const [cat, , ...rest] = rel.split('/');
-          const dest = cat === 'todos' ? path.join(provider.dir, cat, rel.slice(6).split(s.id).join(id)) : path.join(provider.dir, cat, id, ...rest);
-          await install(rel, dest, { overwrite: overwrite && cat !== 'file-history', copy });
-        }
-        // 主檔最後才放：中途失敗時清單上不會出現不完整的對話
-        await install(s.rel, main, { overwrite, copy });
-        if (action === 'copy' && s.sameFolder) await this.markCopy(main, id);
-        ids.set(s.id, id);
-        result[{ create: 'created', update: 'updated', copy: 'copied' }[action]]++;
-        result.files.push(main);
+      let action = s.status;
+      if (action === 'update' && !(await update(s))) action = 'changed';
+      if (action === 'create' && await exists(s.file)) action = 'changed';
+      if (action === 'changed') {
+        result.changed++;
+        s.sameFolder = true;
+        action = 'clash';
       }
+      if (action === 'clash') action = copyClashes ? 'copy' : 'skip';
+      const id = action === 'copy' ? crypto.randomUUID() : s.id;
+      if (action === 'create' || action === 'copy') await create(s, id);
+      if (action === 'same') for (const a of this.attachments(s, id)) if (await install(a, { context: s.context })) result.filled++;
+      if (action === 'skip' || action === 'blocked') {
+        if (!ids.has(s.id)) ids.set(s.id, null);
+      } else {
+        ids.set(s.id, id);
+      }
+      result[{ create: 'created', update: 'updated', copy: 'copied', skip: 'skipped', same: 'same', blocked: 'blocked' }[action]]++;
       onProgress(++n / this.sessions.length);
     }
 
-    for (const rel of shared) {
-      const [cat, project, ...rest] = rel.split('/');
-      const dest = cat === 'projects' ? path.join(provider.projects, this.names.get(project) || '', ...rest) : path.join(provider.dir, cat, project);
-      if (cat === 'projects' && !this.names.has(project)) continue;
-      if (await install(rel, dest) || cat !== 'projects') continue;
+    for (const a of this.shared) {
+      if (await install(a)) { result.filled++; continue; }
+      if (!a[0].startsWith('projects/')) continue;
       const tmp = path.join(stage, randomId());
-      await this.write(rel, tmp, null);
-      if (await compareFiles(dest, tmp) !== 'same') result.keptMemory++;
+      await this.write(a[0], tmp);
+      if (await compareFiles(a[1], tmp) !== 'same') result.keptMemory++;
     }
-    await this.addHistory(ids);
-    result.refreshed = await provider.keepAlive(result.files);
+    result.filled += await this.addHistory(ids);
+    result.refreshed = await provider.keepAlive(result.files, installed);
     return result;
   }
 
   /** 與原本的對話在同一個資料夾時改標題，否則清單上會有兩個一模一樣的項目。 */
   async markCopy(file, id) {
-    const st = await fsp.stat(file);
+    const st = await fsp.stat(file); // 附加標題後沿用原本的時間
     const customTitle = `${titleOf(await readMeta(file, st))}（副本）`;
     await fsp.appendFile(file, `${JSON.stringify({ type: 'custom-title', customTitle, sessionId: id })}\n`);
     await this.provider.writeTitleFile(file, customTitle);
     await fsp.utimes(file, st.atime, st.mtime);
   }
 
-  /** 補上輸入歷史。只在檔尾附加，不重寫檔案，執行中的 claude 同時寫入也不會遺失。 */
-  async addHistory(ids) {
+  /** 打包檔中還沒有寫入的輸入歷史。ids 是原編號 → 寫入後的編號，null 代表不寫入。 */
+  async historyLines(ids) {
     const entry = this.found.get('history.jsonl');
-    if (!entry || !entry.size) return;
-    const file = path.join(this.provider.dir, 'history.jsonl');
-    const current = await fsp.readFile(file, 'utf8').catch(() => '');
-    const seen = new Set(current.split('\n'));
+    if (!entry || !entry.size) return [];
+    const seen = new Set((await fsp.readFile(path.join(this.provider.dir, 'history.jsonl'), 'utf8').catch(() => '')).split('\n'));
+    const { sub, cwds } = this.base;
     const add = [];
     for (const line of (await fsp.readFile(entry.raw, 'utf8')).split('\n')) {
-      let text = this.sub ? this.sub(line) : line;
+      let old;
       let o;
-      try { o = JSON.parse(text); } catch { continue; }
+      let text = sub ? sub(line) : line;
+      try { old = JSON.parse(line); o = JSON.parse(text); } catch { continue; }
       if (!o || typeof o !== 'object') continue;
       const id = ids.get(o.sessionId);
       if (id === null) continue;
-      const project = typeof o.project === 'string' ? this.mapCwd(o.project) : null;
-      if (project || (id && id !== o.sessionId)) text = JSON.stringify({ ...o, ...(project && { project }), ...(id && { sessionId: id }) });
+      const project = typeof old.project === 'string' ? mapPath(cwds, old.project) : null;
+      if ((project && project !== o.project) || (id && id !== o.sessionId)) text = JSON.stringify({ ...o, ...(project && { project }), ...(id && { sessionId: id }) });
       if (!seen.has(text)) { seen.add(text); add.push(text); }
     }
-    if (add.length) await fsp.appendFile(file, `${current && !current.endsWith('\n') ? '\n' : ''}${add.join('\n')}\n`, { mode: 0o600 });
+    return add;
+  }
+
+  /** 補上輸入歷史。只在檔尾附加，不重寫檔案，執行中的 claude 同時寫入也不會遺失。回傳新增的筆數。 */
+  async addHistory(ids) {
+    const add = await this.historyLines(ids);
+    if (!add.length) return 0;
+    const file = path.join(this.provider.dir, 'history.jsonl');
+    const st = await fsp.stat(file).catch(() => null);
+    let gap = '';
+    if (st && st.size) {
+      const fh = await fsp.open(file, 'r');
+      const last = Buffer.alloc(1);
+      try { await fh.read(last, 0, 1, st.size - 1); } finally { await fh.close(); }
+      if (last[0] !== 10) gap = '\n';
+    }
+    await fsp.appendFile(file, `${gap}${add.join('\n')}\n`, { mode: 0o600 });
+    return add.length;
   }
 }
 

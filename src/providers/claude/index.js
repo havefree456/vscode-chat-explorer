@@ -4,7 +4,7 @@
 const fsp = require('fs').promises;
 const path = require('path');
 const crypto = require('crypto');
-const { exists, isDir, realPath, samePath, rewriteLines, diskSize, randomId } = require('../../fsx');
+const { WIN, exists, isDir, realPath, samePath, readLines, rewriteLines, mapLimit, diskSize, randomId } = require('../../fsx');
 const { Trash } = require('../../trash');
 const { UUID, MAX_NAME, resolveClaudeDir, encode, matchesName } = require('./paths');
 const { Scanner } = require('./scan');
@@ -24,6 +24,8 @@ class ClaudeProvider {
     this.id = 'claude';
     this.label = 'Claude Code';
     this.dir = resolveClaudeDir(options.configDir);
+    // 有指定設定目錄時，從這裡啟動的 claude 也必須使用同一個，否則會找不到對話
+    this.env = (options.configDir || '').trim() ? { CLAUDE_CONFIG_DIR: this.dir } : {};
     this.command = (options.command || '').trim() || 'claude';
     this.projects = path.join(this.dir, 'projects');
     this.scanner = new Scanner(this.dir);
@@ -45,16 +47,25 @@ class ClaudeProvider {
     });
   }
 
+  /** 依對話編號存放、與所在資料夾無關的附屬資料（不一定都存在）。 */
+  async sharedPaths(id) {
+    const todos = path.join(this.dir, 'todos');
+    const names = (await fsp.readdir(todos).catch(() => [])).filter((n) => n.startsWith(id));
+    return [...['file-history', 'tasks', 'session-env'].map((d) => path.join(this.dir, d, id)), ...names.map((n) => path.join(todos, n))];
+  }
+
   /** 對話占用的所有檔案與資料夾（不一定都存在）。 */
   async pathsOf(conv) {
-    const todos = path.join(this.dir, 'todos');
-    const names = (await fsp.readdir(todos).catch(() => [])).filter((n) => n.startsWith(conv.id));
-    return [
-      conv.file,
-      conv.file.slice(0, -6),
-      ...['file-history', 'tasks', 'session-env'].map((d) => path.join(this.dir, d, conv.id)),
-      ...names.map((n) => path.join(todos, n)),
-    ];
+    return [conv.file, conv.file.slice(0, -6), ...await this.sharedPaths(conv.id)];
+  }
+
+  /** 其他資料夾是否也有相同編號的對話（例如手動複製過檔案）。 */
+  async hasTwin(conv) {
+    const found = await mapLimit(await this.scanner.names(), 8, async (n) => {
+      const file = path.join(this.projects, n, `${conv.id}.jsonl`);
+      return !samePath(file, conv.file) && exists(file);
+    });
+    return found.includes(true);
   }
 
   /** 對話實際占用的容量，含 subagent 紀錄、工具輸出與檔案檢查點。結果會快取到對話有新內容為止。 */
@@ -84,6 +95,20 @@ class ClaudeProvider {
     return writeRetention(this.dir, days);
   }
 
+  /** 所有資料夾中，超過指定天數沒有更新的對話個數。 */
+  async countOlderThan(days) {
+    const limit = Date.now() - days * DAY;
+    const rows = await mapLimit(await this.scanner.names(), 4, (n) => this.scanner.project(n));
+    return rows.flat().filter((r) => r.mtimeMs < limit).length;
+  }
+
+  /** 對話目前的使用狀態（即時查詢，不用上次掃描的結果）。 */
+  async state(conv) {
+    const st = await fsp.stat(conv.file).catch(() => null);
+    if (!st) throw new Error('對話檔案已不存在，請重新整理。');
+    return (await loadLive(this.dir))(conv.id, st.mtimeMs);
+  }
+
   resumeCommand(conv) {
     return `${this.command} --resume ${conv.id}`;
   }
@@ -92,11 +117,19 @@ class ClaudeProvider {
     return this.command;
   }
 
+  /** 可以貼到任何終端機執行的接續指令，包含必要的環境變數。 */
+  portableCommand(conv) {
+    const dir = this.env.CLAUDE_CONFIG_DIR;
+    if (!dir) return this.resumeCommand(conv);
+    // env 指令在 bash 與 tcsh 都能用；單引號內的單引號要另外跳脫
+    return WIN
+      ? `$env:CLAUDE_CONFIG_DIR = '${dir.replace(/'/g, "''")}'; ${this.resumeCommand(conv)}`
+      : `env CLAUDE_CONFIG_DIR='${dir.replace(/'/g, "'\\''")}' ${this.resumeCommand(conv)}`;
+  }
+
   /** 操作前重新確認對話沒有在使用中。force 代表使用者已確認過「無法判斷」的情況。 */
   async assertIdle(conv, force) {
-    const st = await fsp.stat(conv.file).catch(() => null);
-    if (!st) throw new Error('對話檔案已不存在，請重新整理。');
-    const state = (await loadLive(this.dir))(conv.id, st.mtimeMs);
+    const state = await this.state(conv);
     if (state === 'live') throw new Error('這個對話正在 Claude Code 中使用，請先結束它再操作。');
     if (state === 'maybe' && !force) {
       const e = new Error('無法確定這個對話是否正在使用。');
@@ -124,11 +157,18 @@ class ClaudeProvider {
     return { cwd, project: name };
   }
 
+  /** 把對話改屬 dest 的改寫器。 */
+  async rewriter(conv, dest, newId) {
+    // 原資料夾已不存在而目的地存在，代表資料夾改名或搬家，原始檔案也在目的地
+    const filesMoved = !!conv.cwd && !(await isDir(conv.cwd)) && await isDir(dest.cwd);
+    return makeRewriter({
+      oldCwd: conv.cwd, newCwd: dest.cwd, oldProject: conv.project, newProject: dest.project, oldId: conv.id, newId, filesMoved,
+    });
+  }
+
   /** 在目的地建立改寫後的對話。先寫到暫存資料夾，全部成功才放到正式位置。 */
   async place(conv, dest, newId, extra) {
-    const rw = makeRewriter({
-      oldCwd: conv.cwd, newCwd: dest.cwd, oldProject: conv.project, newProject: dest.project, oldId: conv.id, newId,
-    });
+    const rw = await this.rewriter(conv, dest, newId);
     const destDir = path.join(this.projects, dest.project);
     const file = path.join(destDir, `${newId}.jsonl`);
     const side = path.join(destDir, newId);
@@ -138,7 +178,7 @@ class ClaudeProvider {
     await fsp.mkdir(tmp, { mode: 0o700 });
     const srcSide = conv.file.slice(0, -6);
     try {
-      const before = await rewriteLines(conv.file, path.join(tmp, 'main'), rw.line, extra);
+      const before = await rewriteLines(conv.file, path.join(tmp, 'main'), rw.line, () => [...rw.tail(), ...extra]);
       const hasSide = await isDir(srcSide);
       if (hasSide) await copyTree(srcSide, path.join(tmp, 'side'), rw);
       const after = await fsp.stat(conv.file);
@@ -160,7 +200,8 @@ class ClaudeProvider {
   async move(conv, folder, { force = false } = {}) {
     await this.assertIdle(conv, force);
     const dest = await this.destination(folder);
-    if (dest.project === conv.project) throw new Error('對話已經在這個資料夾中。');
+    if (samePath(dest.cwd, conv.folder)) throw new Error('對話已經在這個資料夾中。');
+    if (dest.project === conv.project) return this.reassign(conv, dest);
     const placed = await this.place(conv, dest, conv.id, []);
     const undo = async () => {
       await fsp.rm(placed.file, { force: true });
@@ -181,11 +222,45 @@ class ClaudeProvider {
     return { ...conv, file: placed.file, project: dest.project, folder: dest.cwd, cwd: dest.cwd };
   }
 
+  /**
+   * 移動到編碼後同名的資料夾（例如「作業一」與「作業二」）：檔案位置不變，只改寫其中的工作目錄。
+   */
+  async reassign(conv, dest) {
+    if (!conv.cwd) throw new Error('這個對話沒有記錄工作目錄，而兩個資料夾在 Claude Code 中使用相同的名稱，無法區分。');
+    const rw = await this.rewriter(conv, dest, conv.id);
+    const side = conv.file.slice(0, -6);
+    const tmp = path.join(path.dirname(conv.file), `.chat-explorer-${randomId()}`);
+    await fsp.mkdir(tmp, { mode: 0o700 });
+    try {
+      const before = await rewriteLines(conv.file, path.join(tmp, 'main'), rw.line, rw.tail);
+      const hasSide = await isDir(side);
+      if (hasSide) await copyTree(side, path.join(tmp, 'side'), rw);
+      const after = await fsp.stat(conv.file);
+      if (after.size !== before.size || after.mtimeMs !== before.mtimeMs) throw new Error('對話在移動途中有新內容寫入，已取消移動。');
+      if (hasSide) {
+        await fsp.rename(side, path.join(tmp, 'old'));
+        await fsp.rename(path.join(tmp, 'side'), side);
+      }
+      try {
+        await fsp.rename(path.join(tmp, 'main'), conv.file);
+      } catch (e) {
+        if (hasSide) {
+          await fsp.rename(side, path.join(tmp, 'side'));
+          await fsp.rename(path.join(tmp, 'old'), side);
+        }
+        throw e;
+      }
+    } finally {
+      await fsp.rm(tmp, { recursive: true, force: true });
+    }
+    return { ...conv, folder: dest.cwd, cwd: dest.cwd };
+  }
+
   /** 複製成獨立的新對話（新的 session id），之後接續其中一份不會影響另一份。 */
   async copy(conv, folder) {
     const dest = await this.destination(folder);
     const id = crypto.randomUUID();
-    const same = dest.project === conv.project;
+    const same = samePath(dest.cwd, conv.folder);
     const title = `${conv.title}（副本）`;
     // 複製到同一個資料夾時改標題，否則清單上會有兩個一模一樣的項目
     const extra = same ? [JSON.stringify({ type: 'custom-title', customTitle: title, sessionId: id })] : [];
@@ -212,8 +287,10 @@ class ClaudeProvider {
     try {
       const last = Buffer.alloc(1);
       if (st.size) await fh.read(last, 0, 1, st.size - 1);
-      const row = JSON.stringify({ type: 'custom-title', customTitle: title, sessionId: conv.id });
-      await fh.write(`${st.size && last[0] !== 10 ? '\n' : ''}${row}\n`, st.size);
+      const rows = [{ type: 'custom-title', customTitle: title, sessionId: conv.id }];
+      // 用 /rename 或 --name 命名過的對話另外記錄顯示名稱，要一起更新，否則接續時仍顯示舊名
+      if (await this.hasAgentName(conv.file)) rows.push({ type: 'agent-name', agentName: title, sessionId: conv.id });
+      await fh.write(`${st.size && last[0] !== 10 ? '\n' : ''}${rows.map((o) => `${JSON.stringify(o)}\n`).join('')}`, st.size);
     } finally {
       await fh.close();
     }
@@ -222,11 +299,18 @@ class ClaudeProvider {
     await fsp.utimes(conv.file, st.atime, st.mtime);
   }
 
+  async hasAgentName(file) {
+    for await (const { buf } of readLines(file)) if (buf.includes('"type":"agent-name"')) return true;
+    return false;
+  }
+
   /** 移到垃圾桶。 */
   async trash(conv, { force = false } = {}) {
     await this.assertIdle(conv, force);
     const { id, title, folder, updatedAt } = conv;
-    return this.trashBin.put({ provider: this.id, sessionId: id, title, folder, updatedAt }, await this.pathsOf(conv));
+    // 還有其他相同編號的對話時，依編號存放的檢查點與任務是共用的，要留下
+    const paths = await this.hasTwin(conv) ? [conv.file, conv.file.slice(0, -6)] : await this.pathsOf(conv);
+    return this.trashBin.put({ provider: this.id, sessionId: id, title, folder, updatedAt }, paths);
   }
 
   async listTrash() {
@@ -235,14 +319,16 @@ class ClaudeProvider {
 
   async restore(entry) {
     await this.trashBin.restore(entry);
-    await this.keepAlive(entry.items.map((i) => i.from).filter((p) => p.endsWith('.jsonl')));
+    const paths = entry.items.map((i) => i.from);
+    await this.keepAlive(paths.filter((p) => p.endsWith('.jsonl')), paths.filter((p) => !p.endsWith('.jsonl')));
   }
 
   /**
-   * Claude Code 啟動時會刪除太久沒更新的對話。剛還原的對話若已超過期限，就更新修改時間，
-   * 否則馬上又會被清掉；彼此的先後順序不變。回傳更新的個數。
+   * Claude Code 會刪除太久沒更新的對話，附屬檔案（工具輸出、檢查點…）也各自依修改時間清除。
+   * 剛還原的若已超過期限，就更新修改時間，否則馬上又會被清掉；對話彼此的先後順序不變。
+   * 回傳更新的對話個數。
    */
-  async keepAlive(files) {
+  async keepAlive(files, attachments = []) {
     const limit = Date.now() - ((await this.retention()).days - 1) * DAY;
     const old = [];
     for (const file of files) {
@@ -252,6 +338,13 @@ class ClaudeProvider {
     old.sort((a, b) => b.mtimeMs - a.mtimeMs);
     const now = Date.now() / 1000;
     for (const [i, { file }] of old.entries()) await fsp.utimes(file, now - i, now - i);
+    const touch = async (p) => {
+      const st = await fsp.lstat(p).catch(() => null);
+      if (!st || st.isSymbolicLink()) return;
+      if (st.isDirectory()) await mapLimit(await fsp.readdir(p), 8, (n) => touch(path.join(p, n)));
+      if (st.mtimeMs < limit) await fsp.utimes(p, now, now);
+    };
+    await mapLimit(attachments, 4, touch);
     return old.length;
   }
 

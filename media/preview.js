@@ -70,6 +70,17 @@
     window.scrollBy(0, top - header.offsetHeight - 80);
   }
 
+  /** 顯示先前省略的完整工具輸入與輸出。 */
+  function expand(m) {
+    const section = document.getElementById(`e${m.index}`);
+    const target = section && section.children[m.part + 1];
+    if (!target) return;
+    for (const k of ['input', 'output']) {
+      const pre = target.querySelector(`pre.${k}`);
+      if (pre && m[k]) pre.textContent = m[k];
+    }
+  }
+
   function part(p) {
     if (p.type === 'text') {
       const n = prose(p.text, p.html);
@@ -143,6 +154,7 @@
     } else if (m.type === 'error') main.replaceChildren(el('p', 'status error', m.text));
     else if (m.type === 'header') renderHeader(m);
     else if (m.type === 'entries') renderEntries(m);
+    else if (m.type === 'expand') expand(m);
     else if (m.type === 'focus') focus(m);
   });
   vscode.postMessage({ type: 'ready' });

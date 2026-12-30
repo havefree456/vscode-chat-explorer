@@ -5,6 +5,7 @@
 //   idle  沒有在使用
 
 const fsp = require('fs').promises;
+const os = require('os');
 const path = require('path');
 
 // 舊版 Claude Code 沒有登記執行中的對話，只能看檔案是不是剛寫入過
@@ -26,6 +27,8 @@ async function processState(rec) {
     // 正常結束時 claude 會清掉登記檔；還留著代表異常結束，或是在另一台主機上執行
     return 'maybe';
   }
+  // 開機前登記的程序一定不在了；程序編號可能已被其他程式重用
+  if (rec.startedAt && rec.startedAt < Date.now() - os.uptime() * 1000 - 60000) return 'idle';
   try {
     process.kill(rec.pid, 0);
     return 'live';

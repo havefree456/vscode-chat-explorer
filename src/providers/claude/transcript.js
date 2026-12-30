@@ -38,6 +38,14 @@ function userText(message) {
   return { kind: 'prompt', text };
 }
 
+/** Claude 工作途中使用者輸入的訊息，會存成附件列而不是一般的 user 列。 */
+function queuedText(o) {
+  const a = o.type === 'attachment' && o.attachment;
+  if (!a || a.type !== 'queued_command' || a.isMeta || o.isMeta) return null;
+  const human = a.origin ? a.origin.kind === 'human' : a.commandMode === 'prompt';
+  return human ? userText({ content: a.prompt }) : null;
+}
+
 const resultText = (content) =>
   blocksOf(content).map((b) => (b && b.type === 'text' ? b.text : b && b.type === 'image' ? '［圖片］' : '')).filter(Boolean).join('\n');
 
@@ -58,6 +66,9 @@ function toolInput(name, input) {
     .join('\n');
 }
 
+// 會產生內容的列（不含只用來標示分隔的 system）
+const SHOWN = ['"type":"user"', '"type":"assistant"', '"type":"queued_command"'];
+
 /**
  * 讀取整份對話。回傳 { entries, models }，entries 依檔案順序排列：
  *   { role: 'user', kind, text, ts }
@@ -74,8 +85,8 @@ async function readTranscript(file, { limit = 20000 } = {}) {
   let current = null; // 正在累積的 assistant 回合
 
   for await (const { buf } of readLines(file)) {
-    // 只有這三種列會顯示；先用位元組比對，避免解析龐大的快取列
-    if (!buf.includes('"type":"user"') && !buf.includes('"type":"assistant"') && !buf.includes('"type":"system"')) continue;
+    // 只有這幾種列會顯示；先用位元組比對，避免解析龐大的快取列
+    if (!SHOWN.some((t) => buf.includes(t)) && !buf.includes('"type":"system"')) continue;
     let o;
     try { o = JSON.parse(buf.toString('utf8')); } catch { continue; }
     if (!o || o.isSidechain) continue;
@@ -113,6 +124,12 @@ async function readTranscript(file, { limit = 20000 } = {}) {
       continue;
     }
 
+    const queued = queuedText(o);
+    if (queued) {
+      entries.push({ role: 'user', kind: queued.kind, text: queued.text, ts });
+      current = null;
+      continue;
+    }
     if (o.type !== 'user') continue;
     const results = blocksOf(o.message && o.message.content).filter((b) => b && b.type === 'tool_result');
     if (results.length) {
@@ -143,9 +160,12 @@ async function mayContain(file, terms) {
   // 逐位元組比對只能忽略 ASCII 的大小寫；字詞含其他有大小寫之分的字母（例如 É）時不做篩選
   if (terms.some((t) => [...t].some((c) => CASED.test(c) && c.toLowerCase() !== c.toUpperCase()))) return true;
   const fold = (buf) => buf.toString('latin1').toLowerCase();
-  let left = terms.map((t) => fold(Buffer.from(JSON.stringify(t).slice(1, -1), 'utf8')));
+  // 顯示的文字會重新排版（例如工具參數的「key: value」），所以片語拆成單字比對，不受空白與標點影響
+  const words = terms.flatMap((t) => t.split(/[\s:,{}[\]"]+/)).filter((w) => /[\p{L}\p{N}]/u.test(w));
+  let left = words.map((t) => fold(Buffer.from(JSON.stringify(t).slice(1, -1), 'utf8')));
+  if (!left.length) return true;
   for await (const { buf } of readLines(file)) {
-    if (!buf.includes('"type":"user"') && !buf.includes('"type":"assistant"')) continue;
+    if (!SHOWN.some((t) => buf.includes(t))) continue;
     const row = fold(buf);
     left = left.filter((t) => !row.includes(t));
     if (!left.length) return true;

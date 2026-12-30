@@ -3,14 +3,20 @@
 
 const vscode = require('vscode');
 const crypto = require('crypto');
-const { dateTime, fileSize } = require('./model');
+const { dateTime, fileSize, keyOf } = require('./model');
+const { escapeTags } = require('./markdown');
 
 const PAGE = 100;
+// 單一工具的輸入或輸出最多先顯示這麼多字，避免畫面過重；搜尋結果指到的會完整顯示
+const CLIP = 20000;
+
+const clip = (s) => (s && s.length > CLIP ? `${s.slice(0, CLIP)}\n…（其餘 ${s.length - CLIP} 字省略）` : s);
+const tabTitle = (s) => (s.length > 40 ? `${s.slice(0, 40)}…` : s);
 
 /** 用 VSCode 內建的 Markdown 轉譯器；不可用時退回純文字。 */
 async function renderMarkdown(text) {
   try {
-    const html = await vscode.commands.executeCommand('markdown.api.render', text);
+    const html = await vscode.commands.executeCommand('markdown.api.render', escapeTags(text));
     if (typeof html === 'string') return html;
   } catch { /* 內建 Markdown 擴充套件被停用 */ }
   return null;
@@ -24,6 +30,7 @@ class Preview {
     this.panel = null;
     this.conv = null;
     this.load = 0;
+    this.pending = Promise.resolve();
   }
 
   /** @param {{ index: number, part?: number, terms: string[] }} [target] 開啟後要捲到的段落與要標示的字詞 */
@@ -31,7 +38,7 @@ class Preview {
     const old = this.conv;
     this.conv = conv;
     // 在同一份對話的搜尋結果之間切換時，不重新讀取
-    if (target && this.panel && this.entries && old && old.id === conv.id && old.provider === conv.provider && old.mtimeMs === conv.mtimeMs) {
+    if (target && this.panel && this.entries && old && keyOf(old) === keyOf(conv) && old.mtimeMs === conv.mtimeMs) {
       this.panel.reveal(undefined, true);
       await this.focus(target);
       return;
@@ -39,12 +46,12 @@ class Preview {
     const load = ++this.load;
     this.entries = null;
     if (!this.panel) this.create();
-    this.panel.title = conv.title.length > 40 ? `${conv.title.slice(0, 40)}…` : conv.title;
+    this.panel.title = tabTitle(conv.title);
     this.panel.reveal(undefined, true);
     this.post({ type: 'loading', title: conv.title });
     let data;
     try {
-      data = await provider.read(conv);
+      data = await provider.read(conv, { limit: Infinity });
     } catch (e) {
       if (load === this.load) this.post({ type: 'error', text: `無法讀取對話：${e.message}` });
       return;
@@ -62,14 +69,19 @@ class Preview {
   async focus(target) {
     const load = this.load;
     if (target.index < this.start) await this.more(load, Math.max(0, target.index - 5));
-    if (load === this.load) this.post({ type: 'focus', ...target });
+    if (load !== this.load) return;
+    const part = ((this.entries[target.index] || {}).parts || [])[target.part];
+    if (part && part.type === 'tool' && (part.input.length > CLIP || (part.output || '').length > CLIP)) {
+      this.post({ type: 'expand', index: target.index, part: target.part, input: part.input, output: part.output });
+    }
+    this.post({ type: 'focus', ...target });
   }
 
   /** 對話搬移或改名後更新標頭，不重新載入內容。 */
   update(conv) {
     this.conv = conv;
     if (!this.panel) return;
-    this.panel.title = conv.title;
+    this.panel.title = tabTitle(conv.title);
     this.header();
   }
 
@@ -88,26 +100,38 @@ class Preview {
     });
   }
 
-  /** 往前載入較早的內容，預設一頁。 */
-  async more(load = this.load, target = this.start) {
+  /** 往前載入較早的內容，預設一頁。依序執行，連續觸發時不會重複載入同一段。 */
+  more(load = this.load, target) {
+    const run = () => this.loadEarlier(load, target);
+    this.pending = this.pending.then(run, run);
+    return this.pending;
+  }
+
+  async loadEarlier(load, target = Infinity) {
+    if (load !== this.load || !this.entries) return;
+    const first = this.start === this.entries.length;
+    if (!first && (this.start === 0 || (target !== Infinity && target >= this.start))) return;
     const from = Math.min(target, Math.max(0, this.start - PAGE));
     const slice = this.entries.slice(from, this.start);
     const items = await Promise.all(slice.map(async (entry, i) => {
       const e = { ...entry, index: from + i };
       const time = e.ts ? dateTime(e.ts) : '';
-      if (e.role === 'user' && e.kind !== 'output') return { ...e, time, html: await renderMarkdown(e.text) };
+      // 使用者輸入的內容照原樣顯示（保留換行與符號）；只有系統產生的長文用 Markdown
+      if (e.role === 'user' && (e.kind === 'summary' || e.kind === 'notice')) return { ...e, time, html: await renderMarkdown(e.text) };
       if (e.role !== 'assistant') return { ...e, time };
-      const parts = await Promise.all(e.parts.map(async (p) => (p.type === 'text' ? { ...p, html: await renderMarkdown(p.text) } : p)));
+      const parts = await Promise.all(e.parts.map(async (p) => {
+        if (p.type === 'tool') return { ...p, input: clip(p.input), output: clip(p.output) };
+        return p.type === 'text' ? { ...p, html: await renderMarkdown(p.text) } : p;
+      }));
       return { ...e, time, parts };
     }));
     if (load !== this.load) return;
-    const first = this.start === this.entries.length;
     this.start = from;
     this.post({ type: 'entries', items, first, remaining: from });
   }
 
   close(conv) {
-    if (this.panel && this.conv && (!conv || (this.conv.id === conv.id && this.conv.provider === conv.provider))) this.panel.dispose();
+    if (this.panel && this.conv && (!conv || keyOf(this.conv) === keyOf(conv))) this.panel.dispose();
   }
 
   post(msg) {
@@ -129,8 +153,16 @@ class Preview {
     });
     panel.webview.onDidReceiveMessage((m) => {
       if (m.type === 'ready') {
+        const reloaded = this.ready;
         this.ready = true;
         for (const q of this.queue.splice(0)) panel.webview.postMessage(q);
+        // 面板移到新視窗時網頁會重新載入，要把內容再送一次
+        if (reloaded && this.entries) {
+          this.load++;
+          this.start = this.entries.length;
+          this.header();
+          this.more();
+        }
       } else if (m.type === 'more') {
         if (this.entries && this.start > 0) this.more();
       } else if (m.type === 'action' && this.conv) {

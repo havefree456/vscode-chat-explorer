@@ -13,7 +13,7 @@ const zlib = require('zlib');
 const crypto = require('crypto');
 const { pipeline } = require('stream/promises');
 const { relUnder, isDir, rewriteLines, randomId } = require('../../fsx');
-const { UUID, MAX_NAME, encode, matchesName } = require('./paths');
+const { UUID, MAX_NAME, encode, matchesName, mayBeUnder, findOnDisk } = require('./paths');
 const { makeRewriter, copyTree } = require('./transfer');
 const tar = require('../../tar');
 
@@ -120,12 +120,43 @@ async function keepLayout({ scanner }, forms, convs, partial) {
     });
     for (const id of own) ids.add(id);
   }
-  return { projects, ids, total: projects.reduce((a, p) => a + p.bytes, 0), steps: [async () => entries] };
+  const memoryOnly = partial ? [] : await memoryProjects(scanner, forms, new Set(byProject.keys()));
+  for (const { name, form, folder } of memoryOnly) {
+    const pdir = path.join(scanner.projects, name);
+    const files = await walk(pdir, 'memory');
+    let bytes = 0;
+    for (const rel of files) {
+      entries.push([`projects/${name}/${rel}`, path.join(pdir, rel)]);
+      bytes += (await fsp.stat(path.join(pdir, rel)).catch(() => ({ size: 0 }))).size;
+    }
+    projects.push({
+      name, status: folder ? 'exact' : 'unverified', root_form: form, path: folder, rel: folder && relUnder(form, folder).split(path.sep).join('/'),
+      sessions: 0, session_ids: [], files: files.length, bytes,
+    });
+  }
+  return { projects, ids, memoryOnly: memoryOnly.length, total: projects.reduce((a, p) => a + p.bytes, 0), steps: [async () => entries] };
+}
+
+/** 根目錄底下已經沒有對話、只剩專案記憶的資料夾。資料夾還在時附上實際路徑。 */
+async function memoryProjects(scanner, forms, known) {
+  const out = [];
+  for (const name of (await scanner.names()).sort()) {
+    const form = forms.find((f) => mayBeUnder(f, name));
+    if (known.has(name) || !form || !/^[A-Za-z0-9-]+$/.test(name)) continue;
+    if (!(await walk(path.join(scanner.projects, name), 'memory')).length) continue;
+    if ((await scanner.project(name)).length) continue; // 對話屬於根目錄以外的資料夾
+    const folder = await findOnDisk(form, name);
+    // 名稱中的 - 可能是任何符號，例如 /proj-b 與 /proj/b；確定位於根目錄以外的不收
+    if (!folder && await findOnDisk(path.parse(form).root, name)) continue;
+    out.push({ name, form, folder });
+  }
+  return out;
 }
 
 /**
  * 不保留資料夾結構：所有對話都改屬根目錄本身，還原時就會全部放進同一個資料夾。
  * 專案記憶屬於資料夾而不是對話，合在一起會互相覆蓋，所以不收。
+ * 對話中的工作目錄保持原樣，另外在 origins 記錄每個對話原本的資料夾，解開時才能正確換算路徑。
  */
 async function flatLayout({ scanner }, forms, convs) {
   const root = forms[forms.length - 1]; // 解析符號連結後的路徑，與 Claude Code 的記錄方式一致
@@ -133,6 +164,7 @@ async function flatLayout({ scanner }, forms, convs) {
   const project = { name, status: 'exact', root_form: root, path: root, rel: '', sessions: convs.length, session_ids: [], files: 0, bytes: 0 };
   const ids = new Set();
   const steps = [];
+  const origins = {};
   let total = 0;
   for (const c of convs) {
     const src = c.file.slice(0, -6);
@@ -140,16 +172,23 @@ async function flatLayout({ scanner }, forms, convs) {
     const id = ids.has(c.id) ? crypto.randomUUID() : c.id;
     ids.add(id);
     project.session_ids.push(id);
+    origins[id] = c.folder;
     total += c.size;
     steps.push(async (work) => {
       let main = c.file;
       let side = src;
-      if (c.project !== name || c.cwd !== root || id !== c.id) {
-        const rw = makeRewriter({ oldCwd: c.cwd, newCwd: root, oldProject: c.project, newProject: name, oldId: c.id, newId: id });
+      if (c.project !== name || id !== c.id) {
+        const rw = makeRewriter({ oldCwd: null, newCwd: root, oldProject: c.project, newProject: name, oldId: c.id, newId: id });
         main = path.join(work, 'main.jsonl');
         side = path.join(work, 'side');
         await fsp.mkdir(work, { mode: 0o700 });
-        await rewriteLines(c.file, main, rw.line);
+        try {
+          await rewriteLines(c.file, main, rw.line);
+        } catch (e) {
+          if (e.code !== 'ENOENT') throw e;
+          project.sessions--; // 打包途中被刪除
+          return [];
+        }
         if (await isDir(src)) await copyTree(src, side, rw);
       }
       const entries = [[`projects/${name}/${id}.jsonl`, main]];
@@ -158,7 +197,7 @@ async function flatLayout({ scanner }, forms, convs) {
       return entries;
     });
   }
-  return { projects: [project], ids, total, steps };
+  return { projects: [project], ids, origins, memoryOnly: 0, total, steps };
 }
 
 /**
@@ -171,7 +210,7 @@ async function pack(provider, forms, dest, { keepFolders = false, only, onProgre
   const { dir, scanner } = provider;
   const convs = (await scanner.scan(forms)).filter((c) => !only || only.has(c.file));
   if (!convs.length) throw new Error('沒有對話可以打包。');
-  const { projects, ids, total, steps } = await (keepFolders ? keepLayout : flatLayout)(provider, forms, convs, !!only);
+  const { projects, ids, origins, memoryOnly, total, steps } = await (keepFolders ? keepLayout : flatLayout)(provider, forms, convs, !!only);
 
   // ---- 其他相關資料 ----
   const entries = [];
@@ -300,6 +339,7 @@ async function pack(provider, forms, dest, { keepFolders = false, only, onProgre
         cleanup_period_days: retention.source === 'default' ? null : retention.days,
       },
       projects,
+      origins,
       extras,
       history_entries: history.length,
       global_projects: [],
@@ -320,7 +360,7 @@ async function pack(provider, forms, dest, { keepFolders = false, only, onProgre
   } finally {
     await fsp.rm(tmp, { recursive: true, force: true });
   }
-  return { conversations: convs.length, folders: projects.length, size: (await fsp.stat(dest)).size };
+  return { conversations: keepFolders ? convs.length : projects[0].sessions, folders: projects.length, memoryOnly, size: (await fsp.stat(dest)).size };
 }
 
 module.exports = { TOP, pack, archiveName };

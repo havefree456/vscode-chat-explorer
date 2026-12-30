@@ -2,7 +2,7 @@
   "name": "chat-explorer",
   "displayName": "對話總管（Claude Code）",
   "description": "像檔案總管一樣瀏覽、預覽、移動、複製、刪除 Claude Code CLI 的對話。選一個根目錄，就會列出底下每個資料夾的對話。完全離線。",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "publisher": "local",
   "license": "MIT",
   "repository": { "type": "git", "url": "https://github.com/havefree456/vscode-chat-explorer.git" },

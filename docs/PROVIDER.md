@@ -40,9 +40,14 @@ class Provider {
   async purge(entry)
 
   archiveName()                          // 打包檔的預設檔名
-  async pack(roots, dest, { keepFolders, only, onProgress, signal }) // 打包，回傳 { conversations, size }；only 是只打包的對話檔 Set，onProgress 收到 0～1
+  async pack(roots, dest, { keepFolders, only, onProgress, signal }) // 打包，回傳 { conversations, size, memoryOnly }；only 是只打包的對話檔 Set，onProgress 收到 0～1
   async openPackage(file, { onProgress, signal }) // 讀取並檢查打包檔，回傳 Package
 
+  async countOlderThan(days)             // 所有資料夾中，超過天數沒有更新的對話個數
+  async state(conv)                      // 即時查詢使用狀態
+
+  env                                    // 從這裡啟動工具時要加上的環境變數
+  portableCommand(conv)                  // 可以貼到任何終端機的接續指令，包含環境變數
   resumeCommand(conv)                    // 在 conv.folder 執行的接續指令
   newCommand()                           // 開新對話的指令
 }
@@ -68,8 +73,8 @@ class Provider {
 | 成員 | 說明 |
 |---|---|
 | `info` | `{ conversations, bytes, host, user, root, createdAt, keepFolders }` |
-| `plan(folder)` | 比對目的地，回傳 `{ create, update, same, clash, missing }` |
-| `apply({ copyClashes, onProgress })` | 寫入，回傳 `{ created, updated, copied, skipped, same, keptMemory, refreshed, files }` |
+| `plan(folder)` | 比對目的地，回傳 `{ create, update, same, clash, blocked, fill, missing }` |
+| `apply({ copyClashes, onProgress })` | 寫入，回傳 `{ created, updated, copied, skipped, same, changed, blocked, filled, keptMemory, refreshed, files }` |
 | `dispose()` | 清除暫存檔，一定要呼叫 |
 
 請比照 `test/` 為新的供應者寫測試，並用真實的 CLI 確認移動與複製後的對話可以接續。

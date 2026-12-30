@@ -23,7 +23,12 @@ function absorb(meta, line, fromTail) {
     case 'last-prompt': if (o.lastPrompt) meta.lastPrompt = o.lastPrompt; return;
     default:
   }
-  if (typeof o.cwd === 'string' && o.cwd && !meta.cwds.includes(o.cwd)) meta.cwds.push(o.cwd);
+  if (typeof o.cwd === 'string' && o.cwd) {
+    if (!meta.cwds.includes(o.cwd)) meta.cwds.push(o.cwd);
+    if (meta.recent[meta.recent.length - 1] !== o.cwd) meta.recent = [...meta.recent.filter((c) => c !== o.cwd), o.cwd];
+  }
+  // 結尾可能只有附屬紀錄，所以任何列的時間都算對話活動
+  if (fromTail && Date.parse(o.timestamp)) meta.tailTime = Math.max(meta.tailTime || 0, Date.parse(o.timestamp));
   if (o.version) meta.version = o.version;
   if (o.gitBranch && o.gitBranch !== 'HEAD') meta.branch = o.gitBranch;
   if (o.type !== 'user' && o.type !== 'assistant') return;
@@ -42,7 +47,8 @@ function absorb(meta, line, fromTail) {
 }
 
 async function readMeta(file, st) {
-  const meta = { cwds: [], hasMessages: false };
+  // cwds 依首次出現排序，recent 依最後出現排序
+  const meta = { cwds: [], recent: [], hasMessages: false };
   const fh = await fsp.open(file, 'r');
   try {
     let pos = 0;
@@ -60,13 +66,20 @@ async function readMeta(file, st) {
       rest = data.subarray(nl + 1);
     }
     // 結尾：標題與最後時間。從開頭沒讀完的那一行接續，避免漏行
-    const from = Math.max(pos - rest.length, st.size - CHUNK);
-    if (pos < st.size && from < st.size) {
-      const buf = Buffer.alloc(st.size - from);
-      const { bytesRead } = await fh.read(buf, 0, buf.length, from);
-      const lines = buf.toString('utf8', 0, bytesRead).split('\n');
-      if (from > pos - rest.length) lines.shift();
-      for (const l of lines) if (l) absorb(meta, l, true);
+    const resume = pos - rest.length;
+    if (pos < st.size) {
+      // 最後幾行可能很長，找不到時間就往前多讀一些
+      for (let span = CHUNK; ; span *= 4) {
+        const from = Math.max(resume, st.size - span);
+        const buf = Buffer.alloc(st.size - from);
+        const { bytesRead } = await fh.read(buf, 0, buf.length, from);
+        const lines = buf.toString('utf8', 0, bytesRead).split('\n');
+        if (from > resume) lines.shift();
+        for (const l of lines) if (l) absorb(meta, l, true);
+        if (meta.tailTime || from === resume || span >= MAX_HEAD) break;
+      }
+      // 開頭的時間不能當作最後更新時間；結尾找不到時由呼叫端改用檔案修改時間
+      meta.updatedAt = meta.tailTime;
     }
   } finally {
     await fh.close();
@@ -110,26 +123,31 @@ class Scanner {
     return rows.filter((r) => r && (r.meta.hasMessages || r.meta.lastPrompt));
   }
 
+  /** 所有專案資料夾的名稱。 */
+  async names() {
+    try {
+      return (await fsp.readdir(this.projects, { withFileTypes: true })).filter((e) => e.isDirectory() || e.isSymbolicLink()).map((e) => e.name);
+    } catch (e) {
+      if (e.code === 'ENOENT') return [];
+      throw e;
+    }
+  }
+
   /**
    * 找出工作目錄在 roots（同一個根目錄的不同寫法：原路徑、解析符號連結後的路徑）底下的對話。
    * 專案資料夾名稱決定 `claude --resume` 在哪裡找得到對話，所以以名稱相符的 cwd 為準。
    */
   async scan(roots) {
-    let names;
-    try {
-      names = (await fsp.readdir(this.projects, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => e.name);
-    } catch (e) {
-      if (e.code === 'ENOENT') return [];
-      throw e;
-    }
-    names = names.filter((n) => roots.some((r) => mayBeUnder(r, n)));
+    const names = (await this.names()).filter((n) => roots.some((r) => mayBeUnder(r, n)));
     const lists = await mapLimit(names, 8, async (name) => {
       const rows = await this.project(name);
-      let folder = rows.flatMap((r) => r.meta.cwds).find((c) => matchesName(c, name)) || null;
-      if (!folder && rows.length) {
-        for (const r of roots) if ((folder = await findOnDisk(r, name))) break;
+      // 不同的資料夾編碼後可能同名（例如字數相同的中文名稱），所以先看每個對話自己最後的紀錄
+      const own = rows.map((r) => [...r.meta.recent].reverse().find((c) => matchesName(c, name)));
+      let shared = own.find(Boolean) || null;
+      if (!shared && rows.length) {
+        for (const r of roots) if ((shared = await findOnDisk(r, name))) break;
       }
-      return rows.map((r) => ({ ...r, project: name, folder: folder || r.meta.cwds[0] }));
+      return rows.map((r, i) => ({ ...r, project: name, folder: own[i] || shared || r.meta.cwds[0] }));
     });
     return lists.flat()
       .filter((r) => r.folder && roots.some((root) => relUnder(root, r.folder) !== null))

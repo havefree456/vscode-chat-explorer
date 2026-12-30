@@ -176,9 +176,14 @@ class SearchTree {
   /** 對話移動、改名或刪除後，讓結果跟著更新；已不在清單上的就移除。 */
   sync(index) {
     if (!this.nodes.length) return;
-    const byId = new Map([...index.values()].map((n) => [`${n.conv.provider}:${n.conv.id}`, n]));
+    // 不同資料夾可能有相同編號的對話，所以先用檔案路徑配對；找不到代表檔案搬移過，才用編號
+    const byId = new Map();
+    for (const n of index.values()) {
+      const id = `${n.conv.provider}:${n.conv.id}`;
+      byId.set(id, byId.has(id) ? null : n);
+    }
     this.nodes = this.nodes.filter((node) => {
-      const now = byId.get(`${node.conv.provider}:${node.conv.id}`);
+      const now = index.get(node.key) || byId.get(`${node.conv.provider}:${node.conv.id}`);
       if (now) Object.assign(node, { conv: now.conv, key: now.key, folder: now.parent.path });
       return !!now;
     });

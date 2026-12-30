@@ -36,17 +36,19 @@ function relUnder(root, p) {
   return fold(p).startsWith(fold(base)) ? p.slice(base.length) : null;
 }
 
-/** 限制同時執行數量的 map。 */
+/** 限制同時執行數量的 map。有一項失敗就不再開始新的，並等進行中的都結束才丟出錯誤，呼叫端才能安全清理。 */
 async function mapLimit(items, limit, fn) {
   const out = new Array(items.length);
   let next = 0;
+  let failure = null;
   const worker = async () => {
-    while (next < items.length) {
+    while (next < items.length && !failure) {
       const i = next++;
-      out[i] = await fn(items[i], i);
+      try { out[i] = await fn(items[i], i); } catch (e) { failure = failure || { error: e }; }
     }
   };
   await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
+  if (failure) throw failure.error;
   return out;
 }
 
@@ -73,7 +75,7 @@ async function* readLines(file) {
 
 /**
  * 逐行轉換檔案。transform(buf, terminated) 回傳 Buffer／字串（寫入）或 null（丟棄該行）。
- * extra 是要附加在最後的行。寫完會 fsync，並沿用來源的權限與修改時間。
+ * extra 是要附加在最後的行，可以是讀完全部內容後才呼叫的函式。寫完會 fsync，並沿用來源的權限與修改時間。
  */
 async function rewriteLines(src, dest, transform, extra = []) {
   const st = await fsp.stat(src);
@@ -97,7 +99,8 @@ async function rewriteLines(src, dest, transform, extra = []) {
       size += b.length + 1;
       if (size > 4 << 20) await flush();
     }
-    if (extra.length) batch.push(Buffer.from((endedWithNewline ? '' : '\n') + extra.join('\n') + '\n', 'utf8'));
+    const tail = typeof extra === 'function' ? extra() : extra;
+    if (tail.length) batch.push(Buffer.from((endedWithNewline ? '' : '\n') + tail.join('\n') + '\n', 'utf8'));
     await flush();
     await fh.sync();
   } finally {
@@ -107,7 +110,10 @@ async function rewriteLines(src, dest, transform, extra = []) {
   return st;
 }
 
-/** 改名搬移；跨檔案系統時改用複製後刪除。 */
+/**
+ * 改名搬移；跨檔案系統時改用複製後刪除。來源刪不乾淨時會補回已刪除的部分再回報失敗，
+ * 不會兩邊都不完整；連補回都失敗時，錯誤的 keep 為真，代表 dest 是唯一完整的一份。
+ */
 async function moveEntry(src, dest) {
   try {
     await fsp.rename(src, dest);
@@ -119,7 +125,34 @@ async function moveEntry(src, dest) {
       await fsp.rm(dest, { recursive: true, force: true });
       throw e2;
     }
-    await fsp.rm(src, { recursive: true, force: true });
+    try {
+      await fsp.rm(src, { recursive: true, force: true });
+    } catch (e3) {
+      try {
+        await fsp.cp(dest, src, { recursive: true, preserveTimestamps: true, force: false, errorOnExist: false });
+      } catch {
+        throw Object.assign(new Error(`${e3.message}。完整的檔案保留在 ${dest}`), { keep: true });
+      }
+      await fsp.rm(dest, { recursive: true, force: true });
+      throw e3;
+    }
+  }
+}
+
+/** 把暫存檔放到正式位置（取代既有檔案）。跨檔案系統時先複製到同一個資料夾再改名，不會留下半份。 */
+async function placeFile(tmp, dest) {
+  try {
+    await fsp.rename(tmp, dest);
+  } catch (e) {
+    if (e.code !== 'EXDEV') throw e;
+    const near = `${dest}.${randomId()}.tmp`;
+    try {
+      await fsp.cp(tmp, near, { preserveTimestamps: true });
+      await fsp.rename(near, dest);
+    } finally {
+      await fsp.rm(near, { force: true });
+    }
+    await fsp.rm(tmp, { force: true });
   }
 }
 
@@ -134,4 +167,4 @@ async function diskSize(p) {
 
 const randomId = () => crypto.randomBytes(6).toString('hex');
 
-module.exports = { WIN, exists, isDir, realPath, samePath, relUnder, mapLimit, readLines, rewriteLines, moveEntry, diskSize, randomId };
+module.exports = { WIN, exists, isDir, realPath, samePath, relUnder, mapLimit, readLines, rewriteLines, moveEntry, placeFile, diskSize, randomId };
