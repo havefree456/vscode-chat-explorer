@@ -696,7 +696,7 @@ class App {
     if (!this.root) await this.setRoot(folder);
     const node = r.files.map((f) => this.tree.index.get(keyOf({ provider: pkg.provider.id, file: f }))).find(Boolean);
     if (node) this.revealConv(node.conv);
-    const parts = [r.created && `新增 ${r.created} 個`, r.updated && `更新 ${r.updated} 個`, r.copied && `另存副本 ${r.copied} 個`, r.skipped && `略過 ${r.skipped} 個`, r.filled && `補上附屬資料 ${r.filled} 項`].filter(Boolean);
+    const parts = [r.created && `新增 ${r.created} 個`, r.updated && `更新 ${r.updated} 個`, r.copied && `另存副本 ${r.copied} 個`, r.skipped && `略過 ${r.skipped} 個`, r.same && r.filled && `補上附屬資料 ${r.filled} 項`].filter(Boolean);
     const notes = [
       r.changed && `有 ${r.changed} 個對話在確認期間有新內容或正在使用，沒有覆寫，已改為${answer === both ? '另存副本' : '略過'}。`,
       r.blocked && `${r.blocked} 個對話因路徑太長而沒有解開。`,
