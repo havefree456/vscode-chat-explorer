@@ -1,153 +1,157 @@
-# 對話總管（Claude Code）
+**English** | [繁體中文](./README.zh-TW.md)
 
-像檔案總管一樣管理 Claude Code CLI 對話的 VSCode 擴充套件。選一個根目錄，它會找出在底下每個資料夾用過的對話，依實際的資料夾結構顯示，並可預覽、移動、複製、改名、刪除。
+# Chat Explorer (Claude Code)
 
-完全離線，不需要網路，也不依賴系統的 Python 或 Node。
+A VS Code extension for managing Claude Code CLI conversations like a file explorer. Pick a root directory to discover all conversations used under its subfolders, organized by your actual directory tree—with rich preview, full-text search, move, duplicate, rename, recoverable trash, and cross-machine `.tar.gz` archiving.
 
-> 社群工具，非 Anthropic 官方產品。
+100% offline with zero external dependencies—no network access, system Python, or external Node packages required.
 
-## 安裝
+> Community tool, not an official Anthropic product.
 
-從 [Releases](https://github.com/havefree456/vscode-chat-explorer/releases) 下載 `chat-explorer-0.6.2.vsix`，複製到要安裝的機器上，執行：
+## Installation
 
-```
+Download `chat-explorer-0.6.2.vsix` from [Releases](https://github.com/havefree456/vscode-chat-explorer/releases), copy it to the target machine, and run:
+
+```sh
 code --install-extension chat-explorer-0.6.2.vsix
 ```
 
-或在 VSCode 的擴充功能檢視選「⋯」→「從 VSIX 安裝…」。需要 VSCode 1.85 以上。已在 RHEL 8.8 相容環境（Rocky Linux 8.8）的 VSCode 1.109.5 與 Claude Code 2.1.355 上測試。
+Or open the Extensions view in VS Code, click `⋯` → **Install from VSIX…**. Requires VS Code 1.85 or later. Tested on RHEL 8.8-compatible environments (Rocky Linux 8.8) with VS Code 1.109.5 and Claude Code 2.1.355.
 
-## 使用
+## Usage
 
-1. 點左側活動列的「對話總管」圖示，按「選擇根目錄」。可以直接輸入路徑、從清單挑選，或瀏覽。
-2. 展開資料夾，點對話就會在編輯區預覽。琥珀色的是資料夾，對話框圖示是對話；紅色代表快要被自動清除，虛線資料夾代表已經不存在。
+1. Click the **Chat Explorer** icon in the Activity Bar and choose **Select Root Folder**. You can type a path directly, pick from recent workspaces, or browse.
+2. Expand folders and click any conversation to open it in the preview panel. Solid amber icons denote folders; chat bubble icons denote conversations; red highlights indicate sessions nearing auto-cleanup; dashed icons denote folders that no longer exist on disk.
 
-預覽以提問為單位排列：
+> Your root folder is your **project workspace** (e.g., `/proj/chip`), not `~/.claude`.
 
-- 每個提問都有編號，右側的「提問」清單可以直接跳到任何一個，`︿` `﹀` 切換上一個與下一個。
-- 執行指令、讀寫檔案等過程收成一行「N 個步驟」，有失敗會標示，點開看細節；修改檔案會顯示增刪的差異。
-- 滑鼠移到提問、回答或程式碼上，會出現複製按鈕。
-- 上方導覽列提供「複製執行指令」按鈕，點一下即可複製包含切換目錄的接續指令（如 `cd /proj/chip && claude --resume <id>`），也可點右上角「設定」即時調整字體大小、字型、配色主題、版面風格、對話寬度、語言（英／中，預設英文）與指令範本。
-- 從搜尋結果開啟時，右下角可以逐一切換符合的地方。
+The preview organizes conversations by numbered user prompts:
 
-根目錄是你的**工作目錄**（例如 `/proj/chip`），不是 `~/.claude`。
+- Every prompt is numbered. Use the right-side **Prompts** outline to jump to any turn, use `︿` / `﹀` to step between prompts, or drag the panel's left border to resize its width.
+- Consecutive tool calls and thinking blocks collapse into a single **"N steps"** summary (highlighting any failures); click to inspect arguments/outputs, with file edits rendered as inline diffs.
+- Hover over any prompt, assistant reply, or code block to reveal a one-click copy button.
+- Click **Copy Command** in the top navigation bar to copy the shell command to resume that session (default: `cd <path> && claude --resume <id>`, customizable with variables).
+- Click **Settings** in the top-right corner of the preview to customize **language (English / 繁體中文), color theme, layout style, font size, font family, conversation width, Prompts panel width, and the resume command template** with live preview.
+- When opened from full-text search results, a floating match navigator appears in the bottom-right corner to step through matches.
 
-| 操作 | 方式 |
+| Action | How |
 |---|---|
-| 移動 | 拖曳到資料夾、`Ctrl+X` → `Ctrl+V`，或右鍵「移動到…」 |
-| 複製 | `Ctrl+C` → `Ctrl+V`，或右鍵「複製到…」 |
-| 刪除 | `Delete` 或垃圾桶圖示。會先移到下方的「垃圾桶」，可以還原 |
-| 改名 | `F2` |
-| 繼續對話 | 終端機圖示：在該資料夾開終端機並執行 `claude --resume` |
-| 開新對話 | 資料夾右側的「＋」 |
-| 匯出 | 右鍵「匯出成 Markdown…」 |
-| 打包全部 | 「對話」標題列的「⋯」選單或根目錄右鍵：「打包根目錄下所有對話…」 |
-| 打包部分 | 在資料夾，或選取的一個或多個對話上按右鍵 |
-| 解開打包檔 | 同一個選單：「解開對話打包檔…」 |
-| 多選 | `Ctrl`／`Shift` 加點選，可一起移動、複製、刪除 |
-| 找對話 | 對話樹中按 `Ctrl+F`，搜尋標題、資料夾與第一個問題 |
-| 搜尋內容 | 對話樹中按 `Ctrl+Shift+F`，搜尋所有對話的完整內容；預覽中按 `Ctrl+F` 只搜尋目前的對話 |
+| Switch language | Preview top-right **Settings**, or `⋯` menu in Conversations sidebar → **Switch Language…** |
+| Move | Drag and drop onto a folder, `Ctrl+X` → `Ctrl+V`, or right-click → **Move to…** |
+| Duplicate | `Ctrl+C` → `Ctrl+V`, or right-click → **Duplicate to…** |
+| Delete | `Delete` key or trash icon (moves to **Trash** below and can be restored) |
+| Rename | `F2` or **Rename** in the preview top bar |
+| Resume in terminal | Terminal icon or **Resume** button: opens a terminal in that folder and runs `claude --resume` |
+| Copy resume command | **Copy Command** in the preview top bar, or right-click → **Copy Resume Command** |
+| New conversation | `+` icon on any folder |
+| Export | **Export** in the preview top bar, or right-click → **Export as Markdown…** |
+| Pack all | `⋯` menu in Conversations title bar or right-click root folder → **Pack All Conversations Under Root…** |
+| Pack subset | Right-click a folder, or select one or more conversations and right-click |
+| Unpack archive | `⋯` menu → **Unpack Conversation Archive…** |
+| Multi-select | `Ctrl` / `Shift` + click to move, duplicate, pack, or delete in bulk |
+| Find conversation | Press `Ctrl+F` in the tree to filter by title, folder, or first prompt |
+| Search contents | Press `Ctrl+Shift+F` in the tree to search across all conversations; press `Ctrl+F` inside a preview to search only the current conversation |
 
-每個對話與資料夾旁會顯示占用容量，包含 subagent 紀錄、大型工具輸出與檔案檢查點。滑鼠停在對話上可看細項，垃圾桶也會顯示總容量。
+Each conversation and folder displays its total disk usage—including subagent logs, persisted tool outputs, and `/rewind` file checkpoints. Hover over a conversation for a breakdown; Trash also displays total space used.
 
-標題列的資料夾按鈕可切換「只顯示有對話的資料夾」與「顯示所有資料夾」，後者方便拖曳到還沒有對話的資料夾。
+Use the folder toggle button in the sidebar title bar to switch between **Show Only Folders with Conversations** and **Show All Folders** (handy for dragging sessions into folders that have no conversations yet).
 
-## 搜尋對話內容
+## Searching Conversation Contents
 
-結果顯示在「搜尋結果」檢視，依對話分組。點一下段落，預覽會捲到那裡並標示字詞。
+Results appear in the **Search Results** view grouped by conversation. Click any snippet to scroll directly to that passage with matching terms highlighted.
 
-- 搜尋範圍包含提問、回答、思考過程，以及工具的輸入與輸出；不含 subagent 的內部對話。
-- 以空白分隔的字詞都要出現在同一份對話中，不分大小寫。用雙引號括住可搜尋完整片語，例如 `"round up"`。
-- 可以直接在結果上移動、複製、打包或刪除對話，也能多選。
+- Searches across user prompts, assistant replies, thinking blocks, and tool inputs/outputs (excludes internal subagent sidechains).
+- Space-separated words must all appear within the same conversation (case-insensitive). Wrap exact phrases in double quotes, e.g. `"round up"`.
+- You can move, duplicate, pack, or delete conversations directly from search results, including with multi-select.
 
-## 避免對話被自動清除
+## Preventing Automatic Cleanup
 
-Claude Code 會自動刪除超過保留期限（預設 30 天）沒有更新的對話，刪除前不會通知，也不會進垃圾桶。清除在 Claude Code 啟動約 10 分鐘後於背景執行，依對話檔的修改時間判斷，所以繼續對話就會重新計算。
+Claude Code automatically deletes conversations that have not been updated within the retention period (30 days by default) without warning or a trash bin. Cleanup runs in the background roughly 10 minutes after Claude Code starts and checks file modification times, so resuming a conversation resets its timer.
 
-- 7 天內會到期的對話會標示「N 天後清除」，樹的最上方也會出現提醒。
-- 期限適用於所有資料夾。新設定會讓任何對話被刪除時，會先列出個數並請你確認。
-- 點提醒，或從「⋯」選單選「設定對話保留期限…」，就能延長。這會修改 `~/.claude/settings.json` 的 `cleanupPeriodDays`，適用於所有資料夾的對話。
-- 期限由系統管理者設定時無法在這裡更改，可以先把重要的對話打包備份。
-- 專案自己的 `.claude/settings.json` 若另外設定了 `cleanupPeriodDays`，這裡不會反映。
+- Conversations expiring within 7 days display **"Expires in Nd"**, along with a warning banner at the top of the tree.
+- Retention applies across **all** folders. If a new setting would cause any existing conversations to be deleted, Chat Explorer counts them and asks for confirmation first.
+- Click the warning banner or choose `⋯` → **Configure Retention Period…** to extend it (updates `cleanupPeriodDays` in `~/.claude/settings.json`).
+- When retention is locked by system administrator policy (`managed-settings.json`), it cannot be changed here—pack important sessions to back them up.
+- Per-project `.claude/settings.json` overrides for `cleanupPeriodDays` are not reflected in the tree indicator.
 
-## 移動與複製做了什麼
+## What Move & Duplicate Do
 
-Claude Code 依工作目錄存放對話，所以 `claude --resume` 只列出目前資料夾的對話。
+Claude Code scopes sessions by working directory, so `claude --resume` only lists conversations belonging to your current directory.
 
-- **移動**：讓對話改屬另一個資料夾，之後在那裡接續。你的程式碼檔案不會跟著搬。接續時 Claude Code 會自行告訴模型工作目錄已經改變。
-- **複製**：產生獨立的新對話，兩份之後各自發展，互不影響。
-- 只改寫定位用的欄位（工作目錄、對話編號、附屬檔案的路徑），不改對話內容。
-- subagent 紀錄與大型工具輸出會一併處理。
-- **`/rewind`**：程式碼還留在原資料夾時，移動或複製後的對話只能還原對話內容，不能還原程式碼。如果是專案資料夾改名或搬家後，再把對話移到新位置，兩者都能還原。
-- 編碼後同名的資料夾（例如「作業一」與「作業二」，Claude Code 把非英數字元都換成 `-`）會共用同一個存放位置。這裡會分開顯示，但 `claude --resume` 的清單會同時列出兩邊的對話。
+- **Move**: Reassigns a conversation to another folder so you can resume it there. Your source code files are not moved; Claude Code automatically informs the model when the working directory has changed.
+- **Duplicate**: Creates an independent copy with a new session ID so both branches can evolve separately.
+- Only structural location metadata is rewritten (`cwd`, session ID, and attachment paths)—conversation messages remain untouched.
+- Subagent transcripts and large tool output files are migrated together.
+- **`/rewind` checkpoints**: If your source code remains in the original folder, a moved or duplicated session can rewind conversation turns but not source files. If you renamed or moved your project folder first and then moved the conversation to match, both conversation and code checkpoints remain rewindable.
+- Folders whose non-ASCII names encode to the same slug (Claude Code replaces non-alphanumeric characters with `-`) share a storage directory in Claude Code; Chat Explorer separates them cleanly in the tree, though `claude --resume` in CLI will list sessions from both.
 
-資料夾已被刪除或改名時，樹上會標示「資料夾已不存在」。把裡面的對話移到新的資料夾，就能繼續使用。
+If a folder was renamed or deleted on disk, the tree marks it **Folder missing**. Move its conversations to the new folder to continue resuming them.
 
-## 打包與解開
+## Packing & Unpacking Archives
 
-「打包根目錄下所有對話…」把根目錄底下每個資料夾的對話存成一個 `.tar.gz`，可用來備份，或搬到另一台機器。也可以在資料夾上按右鍵，只打包它底下的對話；或選取一個或多個對話，只打包選取的（不含專案記憶）。打包時可以選擇：
+**Pack All Conversations Under Root…** bundles every conversation under the root directory into a single `.tar.gz` archive for backup or migration to another machine. You can also right-click a subfolder to pack only that subtree, or select specific conversations to pack just those (without project memory).
 
-| 選項 | 解開時 | 專案記憶 |
+| Layout Option | When Unpacked | Project Memory |
 |---|---|---|
-| **不保留資料夾結構**（預設） | 所有對話放進你選的那一個資料夾 | 不收（各資料夾的記憶合在一起會互相覆蓋） |
-| **保留資料夾結構** | 依原本的子資料夾放回 | 收入，包含已經沒有對話、只剩記憶的資料夾 |
+| **Flatten folder structure** (Default) | Places all conversations into the single folder you choose | Excluded (merging memories from multiple folders would overwrite each other) |
+| **Preserve folder structure** | Restores conversations into matching relative subfolders | Included (even for folders that only have project memory and no active sessions) |
 
-「解開對話打包檔…」會先檢查檔案是否完整，再讓你選擇目的地，並列出會新增、更新與重複的個數，確認後才寫入。
+**Unpack Conversation Archive…** verifies SHA-256 checksums for every file first, lets you pick a destination folder, and previews exact counts of new, updated, up-to-date, and conflicting sessions before writing anything.
 
-- 這台機器上已有相同的對話、但內容不同或位於其他資料夾時，可以選擇略過，或另存成副本。
-- 可以重複執行。已經解開過的不會變更，只補上缺少的附屬資料；來源之後又繼續聊的，會更新成較新的版本。
-- 路徑太長而無法放置的對話會列出來，其他的照常解開。
-- 換到路徑不同的機器時，對話內容中的舊路徑會一併換成新路徑（僅 Linux）。不保留結構時，每個對話原本的資料夾對應到你選的資料夾；如果選的是原本根目錄對應的位置，則依子資料夾換算。打包時的根目錄在這台機器上仍然存在時，內容保持原樣。
-- 超過保留期限、一解開就會被 Claude Code 自動清除的舊對話，會更新修改時間以免被刪。
+- If a conversation with the same ID already exists locally with different content or in another folder, you can **Skip Conflicts** or **Save Conflicts as Copies**.
+- Safe to run repeatedly (idempotent): identical sessions are left untouched while missing attachments are filled in; sessions that continued on the source machine (where local content is an exact prefix) are updated cleanly.
+- Overly long destination paths (> 200 chars without an existing Claude project directory) are reported without blocking other conversations.
+- When unpacking onto a machine with a different directory layout (Linux / POSIX paths), paths mentioned inside transcripts are rewritten to match; if the original root path still exists locally, message text is kept verbatim.
+- Older conversations that would immediately exceed `cleanupPeriodDays` have their modification timestamps refreshed (preserving relative order) so Claude Code does not auto-delete them on launch.
 
-兩種打包檔都和 [claude-chat-migrate](https://github.com/havefree456/claude-chat-migrate) 格式相同：它的 `unpack` 能解開這裡的打包檔，它的 `pack` 產生的檔案也能在這裡解開（專案設定除外）。
+Archives are bidirectionally compatible with [claude-chat-migrate](https://github.com/havefree456/claude-chat-migrate) (`pack` / `unpack`).
 
-| 會收入 | 不會收入 |
+| Included in Archive | Excluded from Archive |
 |---|---|
-| 對話、subagent 紀錄、大型工具輸出 | 登入憑證 |
-| `/rewind` 檢查點、任務、計畫 | `~/.claude.json` 的專案設定（信任資料夾、允許的工具、MCP，可能含有金鑰） |
-| 這些資料夾的輸入歷史，以及其中貼上的大段內容 | 全域設定、垃圾桶、你的程式碼檔案 |
+| Transcripts, subagent logs, large tool outputs | Login credentials & tokens |
+| `/rewind` file checkpoints, tasks, plans | `~/.claude.json` project configs (trust state, allowed tools, MCP configs that may hold API keys) |
+| Input history for those folders & pasted content cache | Global settings, Trash, and your source code files |
 
-- 打包檔含有完整的對話內容，可能包括程式碼與機密。檔案權限設為只有自己能讀取，搬完請刪除。
-- 可以在使用中打包，但進行中的對話只包含到當下為止的內容。
+> Archives contain full conversation transcripts, which may include proprietary code or secrets. Files are created with `0600` owner-only permissions—delete archives after migration.
 
-## 安全機制
+## Safety Mechanisms
 
-- **使用中的對話**不能移動、改名或刪除。繼續對話前也會確認它沒有在其他地方開啟，避免兩個程式同時寫入。
-- **可能使用中**：無法確定時會先詢問。常見於家目錄由多台主機共用、對話開在另一台主機，或上次沒有正常結束。
-- 移動會先在目的地寫好完整的一份，成功後才移除原本的；過程中若有新內容寫入就取消。
-- 不會覆蓋任何既有的對話。唯一的例外是解開打包檔時，現有的內容剛好是打包檔的前段（來源之後又繼續聊），才會更新成較新的版本；寫入前會再確認一次，期間有新內容就不覆寫。
+- **Active sessions** cannot be moved, renamed, or deleted. Before launching `claude --resume`, Chat Explorer re-verifies live status so two processes do not write to the same session concurrently.
+- **Possibly active sessions** (e.g., shared NFS home directories across multiple hosts, or an unclean exit) prompt for confirmation first.
+- Moves write a complete, `fsync`ed copy at the destination before removing the original, and abort automatically if new messages are written mid-transfer.
+- Existing conversations are never overwritten (except safe prefix fast-forwards during unpack, re-verified immediately prior to atomic replacement).
 
-## 注意事項
+## Notes
 
-- 刪除的對話存放在 `~/.claude/chat-explorer-trash/`，清空垃圾桶前會一直佔用空間。
-- 刪除不會清除 `~/.claude/history.jsonl`（按 `↑` 叫出的輸入歷史）中的文字。
-- 目的地路徑非常長（超過 200 字元）時，請先在該資料夾用 `claude` 送出一則訊息，再移動或複製過去。
-- 以 `claude -p` 或 SDK 執行的對話會用終端機圖示標示。它們不會出現在 `/resume` 清單，但可以從這裡接續。
+- Deleted sessions reside in `~/.claude/chat-explorer-trash/` until you empty the Trash.
+- Deleting a session does not scrub entries from `~/.claude/history.jsonl` (up-arrow input history).
+- For destination paths longer than 200 characters, run `claude` in that directory and send one message first before moving or unpacking sessions there.
+- Headless sessions run via `claude -p` or SDK are marked with a terminal icon; they do not appear in CLI `/resume` lists but can be resumed directly from Chat Explorer.
 
-## 設定
+## Configuration
 
-可從預覽畫面右上角的「設定」按鈕即時調整，或在 VSCode 設定（`Ctrl+,`）中修改：
+All visual, language, and command settings can be adjusted live via the **Settings** button in the top-right corner of any conversation preview, or in VS Code Settings (`Ctrl+,`):
 
-| 設定 | 說明 |
+| Setting | Description |
 |---|---|
-| `chatExplorer.language` | 介面、預覽面板、提示訊息與匯出 Markdown 的語言：`en`（英文，預設）或 `zh-TW`（繁體中文） |
-| `chatExplorer.copyCommandTemplate` | 點擊「複製執行指令」時複製的指令範本，預設 `cd {path} && claude --resume {resume-number}`。可用變數：`{path}`（資料夾路徑，含空白自動加引號）、`{resume-number}`（對話編號）、`{claude}`（設定的啟動指令）、`{branch}`（Git 分支）、`{title}`（對話標題）。例如：`cd {path} && claude --model Opus5.5 --effort high --resume {resume-number}` |
-| `chatExplorer.preview.fontSize` | 預覽對話內容的基準字體大小（11–24 px，預設 `14`） |
-| `chatExplorer.preview.fontFamily` | 預覽對話內容的字型（CSS `font-family`）；留空時跟隨 VSCode 介面字型 |
-| `chatExplorer.preview.colorTheme` | 預覽配色主題：`vscode`（跟隨 VSCode）、`claude-light`、`claude-dark`、`github-light`、`github-dark`、`nord`、`solarized-light`、`terminal` |
-| `chatExplorer.preview.layoutStyle` | 對話呈現版面風格：`editorial`（章節式，預設）、`bubbles`（氣泡對話）、`compact`（緊湊文件） |
-| `chatExplorer.preview.contentWidth` | 中間對話區域最大寬度（500–2400 px，預設 `920`；設為 `0` 為 100% 滿版） |
-| `chatExplorer.preview.outlineWidth` | 右側「提問（Prompts）」欄位寬度（160–640 px，預設 `264`，亦可直接拖曳邊界調整） |
-| `chatExplorer.claude.configDir` | Claude Code 的設定目錄。留空時使用 `CLAUDE_CONFIG_DIR`，否則為 `~/.claude`。從這裡開啟的終端機會使用同一個目錄 |
-| `chatExplorer.claude.command` | 啟動 Claude Code 的指令，預設 `claude`。不在 `PATH` 中時請填完整路徑 |
+| `chatExplorer.language` | Display language across views, menus, preview, notifications, and Markdown exports: `en` (English, default) or `zh-TW` (Traditional Chinese). |
+| `chatExplorer.copyCommandTemplate` | Command template copied by **Copy Command**. Default: `cd {path} && claude --resume {resume-number}`. Supported variables: `{path}` (folder path, auto-quoted), `{resume-number}` (session ID), `{claude}` (configured CLI command), `{branch}` (Git branch), `{title}` (conversation title). Example: `cd {path} && claude --model Opus5.5 --effort high --resume {resume-number}`. |
+| `chatExplorer.preview.fontSize` | Base font size (`11`–`24` px, default `14`) scaled proportionally across conversation messages, header bar, settings popover, and Prompts panel. |
+| `chatExplorer.preview.fontFamily` | Font family (CSS `font-family`) for the preview interface; leave empty to follow VS Code's UI font. |
+| `chatExplorer.preview.colorTheme` | Preview color theme: `vscode` (follow VS Code), `claude-light`, `claude-dark`, `github-light`, `github-dark`, `nord`, `solarized-light`, or `terminal`. |
+| `chatExplorer.preview.layoutStyle` | Conversation turn layout: `editorial` (Chapters, default), `bubbles` (Chat Bubbles), or `compact` (Compact Document). |
+| `chatExplorer.preview.contentWidth` | Maximum width (`500`–`2400` px, default `920`) of the center conversation column; set `0` for `100%` full width. |
+| `chatExplorer.preview.outlineWidth` | Width (`160`–`640` px, default `264`) of the right-side **Prompts** panel (can also be dragged directly). |
+| `chatExplorer.claude.configDir` | Claude Code configuration directory. When empty, uses `CLAUDE_CONFIG_DIR` or `~/.claude`. |
+| `chatExplorer.claude.command` | Command used to launch Claude Code in the terminal (default `claude`). |
 
-## 支援其他工具
+## Supporting Other Tools
 
-目前只支援 Claude Code。ChipAgents 等工具可以用同一套介面加入，見原始碼中的 `docs/PROVIDER.md`。
+Currently supports Claude Code. Additional CLI tools (such as ChipAgents) can be plugged into the provider interface—see `docs/PROVIDER.md` in the repository.
 
-## 開發
+## Development
 
-```
-npm test          # 單元測試（需要 Node 20 以上）
-npm run package   # 產生 .vsix（需要網路下載 vsce）
+```sh
+npm test          # Run unit & integration tests (requires Node 20+)
+npm run package   # Build .vsix package (fetches @vscode/vsce)
 ```
