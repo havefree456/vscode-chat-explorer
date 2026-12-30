@@ -28,9 +28,11 @@
   };
 
   let headerMeta = null;
+  let loadingTitle = null;
   let loadedItems = []; // 已載入的段落（由舊到新），供切換語言時原地重繪
   let remainingCount = 0;
   let settingsOpen = false;
+  let renderedLang = cfg.language || 'en';
 
   // ---- 套用外觀設定 ----
 
@@ -422,6 +424,7 @@
         { value: 'en', label: S.langEn || 'English' },
         { value: 'zh-TW', label: S.langZh || '繁體中文' },
       ], cfg.language, (val) => {
+        if (val === cfg.language) return;
         cfg.language = val;
         applyAppearance();
         saveSetting('language', val);
@@ -853,6 +856,8 @@
       main.classList.toggle('one-day', new Set([...main.querySelectorAll('.day')].map((d) => d.textContent)).size < 2);
       const more = document.getElementById('earlier');
       if (more) requestAnimationFrame(() => early.observe(more));
+    } else if (loadingTitle !== null) {
+      main.replaceChildren(el('p', 'status', (S.loading || 'Loading "{title}"…').replace('{title}', loadingTitle)));
     }
 
     dirty = true;
@@ -1009,33 +1014,45 @@
       loadedItems = [];
       remainingCount = 0;
       headerMeta = null;
+      loadingTitle = m.title;
       current = 0;
       showSettings(false);
       outline.hidden = true;
       header.hidden = true;
       main.replaceChildren(el('p', 'status', (S.loading || 'Loading "{title}"…').replace('{title}', m.title)));
     } else if (m.type === 'error') {
+      loadingTitle = null;
       main.replaceChildren(el('p', 'status error', m.text));
     } else if (m.type === 'settings') {
-      const langChanged = m.settings && m.settings.language !== cfg.language;
       if (m.settings) cfg = { ...cfg, ...m.settings };
       if (m.strings) S = m.strings;
+      const langChanged = cfg.language !== renderedLang || Boolean(m.days);
       applyAppearance();
       updateCmdPreview();
       if (langChanged) {
+        renderedLang = cfg.language;
         rerenderAll(m.days || null);
       } else if (settingsOpen && !settingsPanel.contains(document.activeElement)) {
         renderSettingsPanel();
       }
     } else if (m.type === 'header') {
+      loadingTitle = null;
       if (m.settings) {
         cfg = { ...cfg, ...m.settings };
         applyAppearance();
       }
-      if (m.strings) S = m.strings;
+      if (m.strings) {
+        S = m.strings;
+        renderedLang = cfg.language;
+      }
       renderHeader(m);
+      if (settingsOpen) renderSettingsPanel();
     } else if (m.type === 'entries') {
       renderEntries(m);
+    } else if (m.type === 'replaceEntries') {
+      loadedItems = [...m.items];
+      remainingCount = m.remaining || 0;
+      rerenderAll(null);
     } else if (m.type === 'expand') {
       expand(m);
     } else if (m.type === 'focus') {

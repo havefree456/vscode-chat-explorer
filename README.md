@@ -8,10 +8,10 @@
 
 ## 安裝
 
-從 [Releases](https://github.com/havefree456/vscode-chat-explorer/releases) 下載 `chat-explorer-0.6.0.vsix`，複製到要安裝的機器上，執行：
+從 [Releases](https://github.com/havefree456/vscode-chat-explorer/releases) 下載 `chat-explorer-0.6.1.vsix`，複製到要安裝的機器上，執行：
 
 ```
-code --install-extension chat-explorer-0.6.0.vsix
+code --install-extension chat-explorer-0.6.1.vsix
 ```
 
 或在 VSCode 的擴充功能檢視選「⋯」→「從 VSIX 安裝…」。需要 VSCode 1.85 以上。已在 RHEL 8.8 相容環境（Rocky Linux 8.8）的 VSCode 1.109.5 與 Claude Code 2.1.355 上測試。

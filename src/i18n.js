@@ -131,6 +131,10 @@ const MESSAGES = {
     errEmptyArchive: 'This archive contains no conversations.',
 
     // ---- extension.js ----
+    viewTreeTitle: 'Conversations',
+    viewSearchTitle: 'Search Results',
+    viewTrashTitle: 'Trash',
+    pickLanguageTitle: 'Select Display Language / 選擇顯示語言',
     quoteTitle: ({ s }) => `"${s}"`,
     countConvs: ({ n }) => `${n} conversations`,
     copiedResumeCmd: 'Copied resume command',
@@ -380,6 +384,10 @@ const MESSAGES = {
     errEmptyArchive: '這個打包檔裡沒有對話。',
 
     // ---- extension.js ----
+    viewTreeTitle: '對話',
+    viewSearchTitle: '搜尋結果',
+    viewTrashTitle: '垃圾桶',
+    pickLanguageTitle: '選擇顯示語言 / Select Display Language',
     quoteTitle: ({ s }) => `「${s}」`,
     countConvs: ({ n }) => ` ${n} 個對話`,
     copiedResumeCmd: '已複製執行指令',

@@ -92,9 +92,10 @@ async function readMeta(file, st) {
   return meta;
 }
 
-const titleOf = (m) =>
-  oneLine(m.customTitle || m.aiTitle || m.summary || m.firstPrompt || m.lastPrompt || m.firstCommand || '').slice(0, 200) ||
-  t('untitled');
+const rawTitleOf = (m) =>
+  oneLine(m.customTitle || m.aiTitle || m.summary || m.firstPrompt || m.lastPrompt || m.firstCommand || '').slice(0, 200);
+
+const titleOf = (m) => rawTitleOf(m) || t('untitled');
 
 class Scanner {
   constructor(claudeDir) {
@@ -152,23 +153,27 @@ class Scanner {
     });
     return lists.flat()
       .filter((r) => r.folder && roots.some((root) => relUnder(root, r.folder) !== null))
-      .map((r) => ({
-        id: r.id,
-        file: r.file,
-        project: r.project,
-        folder: r.folder,
-        // 移動時要改寫的 cwd：一般等於 folder；若檔案沒記錄到相符路徑，則為最初的 cwd
-        cwd: r.meta.cwds.includes(r.folder) ? r.folder : r.meta.cwds[0] || null,
-        title: titleOf(r.meta),
-        firstPrompt: r.meta.firstPrompt || r.meta.firstCommand || '',
-        createdAt: r.meta.createdAt || r.mtimeMs,
-        updatedAt: r.meta.updatedAt || r.mtimeMs,
-        mtimeMs: r.mtimeMs,
-        size: r.size,
-        branch: r.meta.branch || '',
-        version: r.meta.version || '',
-        headless: /^sdk/.test(r.meta.entrypoint || ''),
-      }));
+      .map((r) => {
+        const rawTitle = rawTitleOf(r.meta);
+        return {
+          id: r.id,
+          file: r.file,
+          project: r.project,
+          folder: r.folder,
+          // 移動時要改寫的 cwd：一般等於 folder；若檔案沒記錄到相符路徑，則為最初的 cwd
+          cwd: r.meta.cwds.includes(r.folder) ? r.folder : r.meta.cwds[0] || null,
+          title: rawTitle || t('untitled'),
+          untitled: !rawTitle,
+          firstPrompt: r.meta.firstPrompt || r.meta.firstCommand || '',
+          createdAt: r.meta.createdAt || r.mtimeMs,
+          updatedAt: r.meta.updatedAt || r.mtimeMs,
+          mtimeMs: r.mtimeMs,
+          size: r.size,
+          branch: r.meta.branch || '',
+          version: r.meta.version || '',
+          headless: /^sdk/.test(r.meta.entrypoint || ''),
+        };
+      });
   }
 }
 

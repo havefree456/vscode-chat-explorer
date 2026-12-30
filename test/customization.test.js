@@ -136,6 +136,7 @@ test('預覽與擴充套件整合：預設英文、導覽列複製執行指令�
   process.env.CLAUDE_CONFIG_DIR = m.cfg;
   const configStore = { 'claude.configDir': '', 'claude.command': 'claude' };
   const log = [];
+  const contexts = {};
   const commands = new Map();
   const posted = [];
   let webHtml = '';
@@ -161,7 +162,10 @@ test('預覽與擴充套件整合：預設英文、導覽列複製執行指令�
     env: { clipboard: { writeText: async (text) => { log.push({ kind: 'clipboard', text }); } } },
     commands: {
       registerCommand: (n, fn) => { commands.set(n, fn); return { dispose() {} }; },
-      executeCommand: async (n, ...a) => (n === 'markdown.api.render' ? `<p>${a[0]}</p>` : commands.has(n) ? commands.get(n)(...a) : undefined),
+      executeCommand: async (n, ...a) => {
+        if (n === 'setContext') { contexts[a[0]] = a[1]; return undefined; }
+        return n === 'markdown.api.render' ? `<p>${a[0]}</p>` : commands.has(n) ? commands.get(n)(...a) : undefined;
+      },
     },
     window: {
       createTreeView: (viewId, opts) => {
@@ -225,7 +229,11 @@ test('預覽與擴充套件整合：預設英文、導覽列複製執行指令�
   require('../src/extension').activate(context);
   await commands.get('chatExplorer.refresh')();
 
-  // 1. 預設未設定 language 時，對話樹與預覽皆為英文
+  // 1. 預設未設定 language 時，對話樹標題、context key 與預覽皆為英文
+  assert.equal(contexts['chatExplorer.lang'], 'en');
+  assert.equal(treeViews['chatExplorer.tree'].title, 'Conversations');
+  assert.equal(treeViews['chatExplorer.search'].title, 'Search Results');
+  assert.equal(treeViews['chatExplorer.trash'].title, 'Trash');
   const treeProvider = treeViews['chatExplorer.tree'].provider;
   const [rootNode] = await treeProvider.getChildren();
   const rootItem = treeProvider.getTreeItem(rootNode);
@@ -268,11 +276,16 @@ test('預覽與擴充套件整合：預設英文、導覽列複製執行指令�
   assert.equal(configStore['preview.layoutStyle'], 'compact');
   assert.equal(configStore['preview.contentWidth'], 1200);
   assert.equal(configStore.language, 'zh-TW');
+  assert.equal(contexts['chatExplorer.lang'], 'zh-TW');
+  assert.equal(treeViews['chatExplorer.tree'].title, '對話');
+  assert.equal(treeViews['chatExplorer.search'].title, '搜尋結果');
+  assert.equal(treeViews['chatExplorer.trash'].title, '垃圾桶');
   assert.equal(treeProvider.getTreeItem(rootNode).description.startsWith('1 個'), true);
 
   const latestSettingsMsg = [...posted].reverse().find((p) => p.type === 'settings');
   assert.equal(latestSettingsMsg.strings.copyCommand, '複製執行指令');
   assert.equal(latestSettingsMsg.settings.colorTheme, 'nord');
+  assert.ok(posted.some((p) => p.type === 'replaceEntries'), '切換語言後應重新推送已翻譯的對話段落');
 
   // 再次點擊複製執行指令，應套用新的自訂範本與中文狀態列訊息
   receive({ type: 'action', action: 'copyCommand' });
@@ -293,20 +306,37 @@ test('預覽與擴充套件整合：預設英文、導覽列複製執行指令�
   assert.equal(getLanguage(), 'en');
 });
 
-test('package.json 所有 %key% 多語系鍵值在英文與中文化檔中皆完整存在', () => {
+test('package.json 多語系鍵值與動態雙語指令／選單皆成對完整存在', () => {
   const root = path.join(__dirname, '..');
   const pkgText = fs.readFileSync(path.join(root, 'package.json'), 'utf8');
+  const pkg = JSON.parse(pkgText);
   const nlsEn = JSON.parse(fs.readFileSync(path.join(root, 'package.nls.json'), 'utf8'));
   const nlsTw = JSON.parse(fs.readFileSync(path.join(root, 'package.nls.zh-tw.json'), 'utf8'));
   const nlsCn = JSON.parse(fs.readFileSync(path.join(root, 'package.nls.zh-cn.json'), 'utf8'));
 
   const keys = [...pkgText.matchAll(/"%([^%]+)%"/g)].map((m) => m[1]);
-  assert.ok(keys.length >= 40);
+  assert.ok(keys.length >= 25);
   for (const k of keys) {
     assert.ok(typeof nlsEn[k] === 'string' && nlsEn[k].length > 0, `package.nls.json 缺少 ${k}`);
     assert.ok(typeof nlsTw[k] === 'string' && nlsTw[k].length > 0, `package.nls.zh-tw.json 缺少 ${k}`);
     assert.ok(typeof nlsCn[k] === 'string' && nlsCn[k].length > 0, `package.nls.zh-cn.json 缺少 ${k}`);
   }
+
+  // 每個英文指令都有對應的 chatExplorer.zh.* 中文指令，且所有選單皆成對切換
+  const cmdIds = new Set(pkg.contributes.commands.map((c) => c.command));
+  const enCmds = [...cmdIds].filter((c) => !c.startsWith('chatExplorer.zh.'));
+  assert.equal(enCmds.length, 29);
+  for (const c of enCmds) {
+    const zh = c.replace('chatExplorer.', 'chatExplorer.zh.');
+    assert.ok(cmdIds.has(zh), `缺少中文指令 ${zh}`);
+  }
+  for (const section of ['commandPalette', 'view/title', 'view/item/context']) {
+    const items = pkg.contributes.menus[section];
+    const enItems = items.filter((i) => !i.command.startsWith('chatExplorer.zh.'));
+    const zhItems = items.filter((i) => i.command.startsWith('chatExplorer.zh.'));
+    assert.equal(enItems.length, zhItems.length, `${section} 中英文選單數量不一致`);
+  }
+
   // webStrings 中英文結構鍵值一致
   assert.deepEqual(Object.keys(webStrings('en')).sort(), Object.keys(webStrings('zh-TW')).sort());
 });

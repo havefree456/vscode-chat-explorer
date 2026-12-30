@@ -53,12 +53,13 @@ class Preview {
     this.pending = Promise.resolve();
   }
 
-  /** 套用最新外觀、語言與指令範本設定；若對話已開啟且語言變更，同步更新標頭與日期分隔。 */
+  /** 套用最新外觀、語言與指令範本設定；若對話已開啟且語言變更，同步更新標頭、日期分隔與已載入段落。 */
   applySettings(settings, langChanged = false) {
     this.settings = settings;
     if (!this.panel) return;
     const strings = webStrings(this.settings.language);
     if (!this.conv) this.panel.title = strings.tabDefault;
+    else this.panel.title = tabTitle(this.conv.title);
     const days = {};
     if (langChanged && this.entries) {
       for (let i = this.start; i < this.entries.length; i++) {
@@ -66,7 +67,26 @@ class Preview {
       }
     }
     this.post({ type: 'settings', settings: this.settings, strings, presets: FONT_PRESETS, days: langChanged ? days : null });
-    if (langChanged && this.conv && this.entries) this.header();
+    if (langChanged && this.conv && this.entries) {
+      this.header();
+      this.refreshLoadedLanguage().catch(() => {});
+    }
+  }
+
+  /** 重新以新語言解析對話（更新［圖片］、省略字數等內嵌文字）並替換已載入範圍。 */
+  async refreshLoadedLanguage() {
+    const load = this.load;
+    if (!this.conv || !this.provider || !this.entries) return;
+    const data = await this.provider.read(this.conv, { limit: Infinity });
+    if (load !== this.load || !this.panel || !this.entries) return;
+    this.entries = data.entries;
+    this.questions = data.entries.flatMap((e, index) => (isQuestion(e) ? [{ index, text: oneLine(e.text).slice(0, 160), time: e.ts ? timeText(e.ts) : '' }] : []));
+    this.numbers = new Map(this.questions.map((q, i) => [q.index, i + 1]));
+    this.header();
+    const from = Math.min(this.start, this.entries.length);
+    const items = await this.formatSlice(from, this.entries.length);
+    if (load !== this.load || !this.panel) return;
+    this.post({ type: 'replaceEntries', items, remaining: from });
   }
 
   /** @param {{ index: number, part?: number, terms: string[] }} [target] 開啟後要捲到的段落與要標示的字詞 */
@@ -168,13 +188,9 @@ class Preview {
     return this.pending;
   }
 
-  async loadEarlier(load) {
-    if (load !== this.load || !this.entries) return;
-    const first = this.start === this.entries.length;
-    if (!first && this.start === 0) return;
-    const from = Math.max(0, this.start - PAGE);
-    const slice = this.entries.slice(from, this.start);
-    const items = await mapLimit(slice, 16, async (entry, i) => {
+  async formatSlice(from, to) {
+    const slice = this.entries.slice(from, to);
+    return mapLimit(slice, 16, async (entry, i) => {
       const e = { ...entry, index: from + i, number: this.numbers.get(from + i) };
       const time = e.ts ? timeText(e.ts) : '';
       if (e.ts) e.day = dayHeading(e.ts);
@@ -188,6 +204,14 @@ class Preview {
       }));
       return { ...e, time, parts };
     });
+  }
+
+  async loadEarlier(load) {
+    if (load !== this.load || !this.entries) return;
+    const first = this.start === this.entries.length;
+    if (!first && this.start === 0) return;
+    const from = Math.max(0, this.start - PAGE);
+    const items = await this.formatSlice(from, this.start);
     if (load !== this.load) return;
     this.start = from;
     this.post({ type: 'entries', items, first, remaining: from });

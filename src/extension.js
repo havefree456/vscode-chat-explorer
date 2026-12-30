@@ -80,14 +80,24 @@ class App {
     const prevLang = this.settings && this.settings.language;
     this.settings = normalizeSettings((k) => config.get(k));
     setLanguage(this.settings.language);
+    setContext('lang', this.settings.language);
+    this.view.title = t('viewTreeTitle');
+    this.searchView.title = t('viewSearchTitle');
+    this.trashView.title = t('viewTrashTitle');
     if (reloadProviders || !this.providers) {
       this.providers = new Map(createProviders((k) => config.get(k)).map((p) => [p.id, p]));
       this.trashLoaded = false;
     }
     const langChanged = !!prevLang && prevLang !== this.settings.language;
-    this.preview.applySettings(this.settings, langChanged);
     if (langChanged) {
+      for (const node of this.tree.index.values()) {
+        if (node.conv.untitled) node.conv.title = t('untitled');
+      }
+      if (this.preview.conv && this.preview.conv.untitled) {
+        this.preview.conv = { ...this.preview.conv, title: t('untitled') };
+      }
       this.tree.redraw();
+      this.results.sync(this.tree.index);
       this.results.flush();
       if (this.trashLoaded) {
         this.trash.setData(this.trash.entries);
@@ -96,6 +106,7 @@ class App {
       this.updateTreeMessage();
       this.updateSearchMessage();
     }
+    this.preview.applySettings(this.settings, langChanged);
   }
 
   async updateSetting(key, value) {
@@ -118,13 +129,19 @@ class App {
   }
 
   registerCommands() {
-    const on = (name, fn) => this.context.subscriptions.push(vscode.commands.registerCommand(`chatExplorer.${name}`, async (...args) => {
-      try {
-        return await fn(...args);
-      } catch (e) {
-        vscode.window.showErrorMessage(e.message);
-      }
-    }));
+    const on = (name, fn) => {
+      const handler = async (...args) => {
+        try {
+          return await fn(...args);
+        } catch (e) {
+          vscode.window.showErrorMessage(e.message);
+        }
+      };
+      this.context.subscriptions.push(
+        vscode.commands.registerCommand(`chatExplorer.${name}`, handler),
+        vscode.commands.registerCommand(`chatExplorer.zh.${name}`, handler),
+      );
+    };
     // 從選單觸發時會收到（點選的節點, 全部選取的節點）；從快捷鍵觸發時沒有參數，改用目前選取
     const nodes = (node, all) => (Array.isArray(all) && all.length ? all : node ? [node] : this.view.selection);
     const convs = (node, all) => nodes(node, all).filter((n) => n.type === 'conv').map((n) => n.conv);
@@ -134,6 +151,7 @@ class App {
     const entries = (node, all) => (Array.isArray(all) && all.length ? all : node ? [node] : this.trashView.selection);
 
     on('selectRoot', () => this.selectRoot());
+    on('selectLanguage', () => this.selectLanguage());
     on('refresh', () => this.refresh());
     on('find', () => this.find());
     on('search', () => this.search());
@@ -188,6 +206,16 @@ class App {
     ];
     const root = await this.pickFolder(t('selectRootTitle'), t('selectRootPlaceholder'), known, this.root);
     if (root) await this.setRoot(root);
+  }
+
+  async selectLanguage() {
+    const pick = await vscode.window.showQuickPick([
+      { label: 'English', description: this.settings.language === 'en' ? '✓' : '', lang: 'en' },
+      { label: '繁體中文', description: this.settings.language === 'zh-TW' ? '✓' : '', lang: 'zh-TW' },
+    ], { title: t('pickLanguageTitle') });
+    if (pick && pick.lang !== this.settings.language) {
+      await this.updateSetting('language', pick.lang);
+    }
   }
 
   async setRoot(root) {
