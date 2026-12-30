@@ -122,6 +122,24 @@ test('繼續對話：連按不會開兩個，使用中或無法確定時先詢�
   }
 });
 
+test('繼續對話：終端機還開著但沒有登記使用中時，先詢問', async (t) => {
+  const m = machine(temp(t));
+  m.chat('', 1);
+  const v = await start(t, m);
+  const n = await v.node(1);
+  const now = Date.now;
+  t.after(() => { Date.now = now; });
+  await v.run('resume', n);
+  Date.now = () => now() + 60000;
+  v.answers.push('切換到終端機');
+  await v.run('resume', n);
+  assert.match(v.log.at(-1).text, /終端機還在/);
+  assert.deepEqual([v.terminals.length, v.terminals[0].shown], [1, 2]);
+  v.answers.push('重新開啟');
+  await v.run('resume', n);
+  assert.equal(v.terminals.length, 2);
+});
+
 test('重新解開同一個打包檔時，缺少記憶仍會補上', async (t) => {
   const base = temp(t);
   const [a, b] = [machine(base, 'a'), machine(base, 'b')];

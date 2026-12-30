@@ -524,6 +524,14 @@ class App {
     // 清單上的狀態是上次掃描的結果，開啟前要重新查詢
     const state = await p.state(conv);
     if (state === 'live' && own) return own.terminal.show();
+    if (state === 'idle' && own) {
+      // Claude Code 停在登入或信任資料夾等畫面時，還不會登記為使用中
+      const show = '切換到終端機';
+      const again = '重新開啟';
+      const a = await vscode.window.showInformationMessage('這個對話先前開啟的終端機還在', { modal: true, detail: 'Claude Code 還在裡面執行時請切換過去；已經結束的話可以重新開啟。' }, show, again);
+      if (a === show) return own.terminal.show();
+      if (a !== again) return;
+    }
     if (state !== 'idle') {
       const yes = '仍要開啟';
       const show = '切換到終端機';

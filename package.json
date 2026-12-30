@@ -72,11 +72,16 @@
     "keybindings": [
       { "command": "chatExplorer.search", "key": "ctrl+shift+f", "mac": "cmd+shift+f", "when": "focusedView =~ /^chatExplorer\\.(tree|search)$/ && !inputFocus && chatExplorer.hasRoot" },
       { "command": "chatExplorer.find", "key": "ctrl+f", "mac": "cmd+f", "when": "focusedView == chatExplorer.tree && !inputFocus && chatExplorer.hasRoot" },
-      { "command": "chatExplorer.cut", "key": "ctrl+x", "mac": "cmd+x", "when": "focusedView == chatExplorer.tree && !inputFocus" },
-      { "command": "chatExplorer.copy", "key": "ctrl+c", "mac": "cmd+c", "when": "focusedView == chatExplorer.tree && !inputFocus" },
-      { "command": "chatExplorer.paste", "key": "ctrl+v", "mac": "cmd+v", "when": "focusedView == chatExplorer.tree && !inputFocus && chatExplorer.canPaste" },
-      { "command": "chatExplorer.rename", "key": "f2", "when": "focusedView == chatExplorer.tree && !inputFocus" },
-      { "command": "chatExplorer.delete", "key": "delete", "mac": "cmd+backspace", "when": "focusedView == chatExplorer.tree && !inputFocus" }
+      { "command": "runCommands", "args": { "commands": ["list.selectAndPreserveFocus", "chatExplorer.cut"] }, "key": "ctrl+x", "mac": "cmd+x", "when": "focusedView == chatExplorer.tree && !inputFocus && !listMultiSelection" },
+      { "command": "chatExplorer.cut", "key": "ctrl+x", "mac": "cmd+x", "when": "focusedView == chatExplorer.tree && !inputFocus && listMultiSelection" },
+      { "command": "runCommands", "args": { "commands": ["list.selectAndPreserveFocus", "chatExplorer.copy"] }, "key": "ctrl+c", "mac": "cmd+c", "when": "focusedView == chatExplorer.tree && !inputFocus && !listMultiSelection" },
+      { "command": "chatExplorer.copy", "key": "ctrl+c", "mac": "cmd+c", "when": "focusedView == chatExplorer.tree && !inputFocus && listMultiSelection" },
+      { "command": "runCommands", "args": { "commands": ["list.selectAndPreserveFocus", "chatExplorer.paste"] }, "key": "ctrl+v", "mac": "cmd+v", "when": "focusedView == chatExplorer.tree && !inputFocus && chatExplorer.canPaste && !listMultiSelection" },
+      { "command": "chatExplorer.paste", "key": "ctrl+v", "mac": "cmd+v", "when": "focusedView == chatExplorer.tree && !inputFocus && chatExplorer.canPaste && listMultiSelection" },
+      { "command": "runCommands", "args": { "commands": ["list.selectAndPreserveFocus", "chatExplorer.rename"] }, "key": "f2", "when": "focusedView == chatExplorer.tree && !inputFocus && !listMultiSelection" },
+      { "command": "chatExplorer.rename", "key": "f2", "when": "focusedView == chatExplorer.tree && !inputFocus && listMultiSelection" },
+      { "command": "runCommands", "args": { "commands": ["list.selectAndPreserveFocus", "chatExplorer.delete"] }, "key": "delete", "mac": "cmd+backspace", "when": "focusedView == chatExplorer.tree && !inputFocus && !listMultiSelection" },
+      { "command": "chatExplorer.delete", "key": "delete", "mac": "cmd+backspace", "when": "focusedView == chatExplorer.tree && !inputFocus && listMultiSelection" }
     ],
     "menus": {
       "commandPalette": [
