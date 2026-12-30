@@ -58,6 +58,7 @@
   "config.layout.bubbles": "氣泡對話 — 靠右提問氣泡與卡片式助理回覆",
   "config.layout.compact": "緊湊文件 — 高資訊密度的緊湊技術紀錄版面",
   "config.preview.contentWidth.desc": "中間對話區域的最大寬度（500–2400 px）；設為 `0` 代表 100% 滿版寬度。",
+  "config.preview.outlineWidth.desc": "預覽面板右側「提問」導覽欄的寬度（160–640 px）。",
   "config.claude.configDir.desc": "Claude Code 的設定目錄。留空時使用環境變數 `CLAUDE_CONFIG_DIR`，沒有設定則為 `~/.claude`。",
   "config.claude.command.desc": "在終端機啟動 Claude Code 的指令。不在 `PATH` 中時請填完整路徑，也可以加上固定參數。"
 }

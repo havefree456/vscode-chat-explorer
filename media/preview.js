@@ -9,8 +9,9 @@
 
   const bootEl = document.getElementById('boot');
   const boot = bootEl ? JSON.parse(bootEl.textContent) : {};
+  const restoredState = (typeof vscode.getState === 'function' && vscode.getState()) || null;
 
-  let cfg = boot.settings || {
+  let cfg = {
     language: 'en',
     copyCommandTemplate: 'cd {path} && claude --resume {resume-number}',
     fontSize: 14,
@@ -18,6 +19,9 @@
     colorTheme: 'vscode',
     layoutStyle: 'editorial',
     contentWidth: 920,
+    outlineWidth: 264,
+    ...(boot.settings || {}),
+    ...(restoredState || {}),
   };
   let S = boot.strings || {};
   const PRESETS = boot.presets || {
@@ -32,7 +36,11 @@
   let loadedItems = []; // 已載入的段落（由舊到新），供切換語言時原地重繪
   let remainingCount = 0;
   let settingsOpen = false;
-  let renderedLang = cfg.language || 'en';
+  let renderedLang = (boot.settings && boot.settings.language) || cfg.language || 'en';
+
+  const persistWebviewState = () => {
+    if (typeof vscode.setState === 'function') vscode.setState(cfg);
+  };
 
   // ---- 套用外觀設定 ----
 
@@ -48,11 +56,13 @@
     const size = Math.min(24, Math.max(11, Number(cfg.fontSize) || 14));
     const widthNum = Number(cfg.contentWidth);
     const maxWidth = Number.isFinite(widthNum) && widthNum <= 0 ? 'none' : `${Math.min(2400, Math.max(500, widthNum || 920))}px`;
+    const outlineW = Math.min(640, Math.max(160, Math.round(Number(cfg.outlineWidth) || 264)));
     const font = sanitizeCssFont(cfg.fontFamily);
     const rules = [
       `--font-size: ${size}px;`,
       `--max-width: ${maxWidth};`,
-      font ? `--content-font: ${font};` : '--content-font: var(--vscode-font-family);',
+      `--outline-width: ${outlineW}px;`,
+      font ? `--content-font: ${font};` : '--content-font: var(--vscode-font-family, system-ui, sans-serif);',
     ];
     if (customVars) customVars.textContent = `:root { ${rules.join(' ')} }`;
   }
@@ -94,17 +104,45 @@
     return out;
   }
 
+  // ---- 設定同步與防遺失佇列 ----
+
   const timers = new Map();
+  const pendingValues = new Map();
+
   function saveSetting(key, value, delay = 0) {
+    persistWebviewState();
     if (timers.has(key)) clearTimeout(timers.get(key));
     if (!delay) {
+      timers.delete(key);
+      pendingValues.delete(key);
       vscode.postMessage({ type: 'updateSetting', key, value });
       return;
     }
+    pendingValues.set(key, value);
     timers.set(key, setTimeout(() => {
       timers.delete(key);
+      pendingValues.delete(key);
       vscode.postMessage({ type: 'updateSetting', key, value });
     }, delay));
+  }
+
+  function flushSettings() {
+    for (const [key, timer] of timers) {
+      clearTimeout(timer);
+      vscode.postMessage({ type: 'updateSetting', key, value: pendingValues.get(key) });
+    }
+    timers.clear();
+    pendingValues.clear();
+  }
+
+  function mergeIncomingSettings(incoming) {
+    if (!incoming) return;
+    const next = { ...cfg, ...incoming };
+    for (const [k, v] of pendingValues) {
+      if (k !== 'reset') next[k] = v;
+    }
+    cfg = next;
+    persistWebviewState();
   }
 
   // ---- 產生元素 ----
@@ -120,7 +158,6 @@
   const PATHS = {
     folder: 'M1.5 4A1.5 1.5 0 0 1 3 2.5h2.9l1.7 1.8H13A1.5 1.5 0 0 1 14.5 5.8V12A1.5 1.5 0 0 1 13 13.5H3A1.5 1.5 0 0 1 1.5 12z',
     play: 'M5 3.2v9.6l7.6-4.8z',
-    move: 'M2 8h8.5M7.2 4.6 10.6 8l-3.4 3.4M13.8 3v10',
     copy: 'M5.8 5.8h7.7v7.7H5.8zM10.2 5.8V2.5H2.5v7.7h3.3',
     check: 'M3 8.5l3.2 3.2L13 4.8',
     rename: 'M3 13l.6-3L10.8 2.8l2.4 2.4L6 12.4zM9.2 4.4l2.4 2.4',
@@ -356,6 +393,7 @@
 
   let settingsBtn = null;
   let cmdPreviewNode = null;
+  let syncOutlineWidthControl = null;
 
   function updateCmdPreview() {
     if (cmdPreviewNode) cmdPreviewNode.textContent = previewCommand();
@@ -365,6 +403,7 @@
   }
 
   function showSettings(on, restoreFocus = false) {
+    if (!on) flushSettings();
     settingsOpen = on;
     settingsPanel.hidden = !on;
     if (settingsBtn) settingsBtn.setAttribute('aria-expanded', String(on));
@@ -464,21 +503,22 @@
     const sizeRange = document.createElement('input');
     Object.assign(sizeRange, { type: 'range', min: '11', max: '24', step: '1', value: String(cfg.fontSize), className: 'sp-range' });
     sizeRange.setAttribute('aria-label', S.secFontSize || 'Font Size');
-    const setSize = (next) => {
+    const setSize = (next, debounce = 0) => {
       const clamped = Math.min(24, Math.max(11, Math.round(next)));
       cfg.fontSize = clamped;
       sizeRange.value = String(clamped);
       sizeVal.textContent = `${clamped} px`;
       applyAppearance();
-      saveSetting('fontSize', clamped, 120);
+      saveSetting('fontSize', clamped, debounce);
     };
-    sizeRange.addEventListener('input', () => setSize(Number(sizeRange.value)));
+    sizeRange.addEventListener('input', () => setSize(Number(sizeRange.value), 80));
+    sizeRange.addEventListener('change', flushSettings);
     const sizeRow = el(
       'div',
       'sp-slider-row',
-      button('sp-step', '-1px', null, () => setSize(cfg.fontSize - 1), '−'),
+      button('sp-step', '-1px', null, () => setSize(cfg.fontSize - 1, 0), '−'),
       sizeRange,
-      button('sp-step', '+1px', null, () => setSize(cfg.fontSize + 1), '+'),
+      button('sp-step', '+1px', null, () => setSize(cfg.fontSize + 1, 0), '+'),
     );
     const fontSec = makeSection(S.secFontSize || 'Font Size', sizeVal, sizeRow);
 
@@ -519,8 +559,10 @@
     customFontInput.addEventListener('input', () => {
       cfg.fontFamily = customFontInput.value;
       applyAppearance();
-      saveSetting('fontFamily', cfg.fontFamily, 220);
+      saveSetting('fontFamily', cfg.fontFamily, 120);
     });
+    customFontInput.addEventListener('change', flushSettings);
+    customFontInput.addEventListener('blur', flushSettings);
     const familySec = makeSection(S.secFontFamily || 'Font Family', null, fontSelect, customFontInput);
 
     // 6. Conversation Width
@@ -558,15 +600,65 @@
       saveSetting('contentWidth', w, debounce);
     };
     for (const [w, lbl] of wDefs) {
-      const chip = button('sp-chip', `${lbl} (${formatWidth(w)})`, null, () => setWidth(w), lbl);
+      const chip = button('sp-chip', `${lbl} (${formatWidth(w)})`, null, () => setWidth(w, 0), lbl);
       chip.dataset.w = String(w);
       widthPresets.append(chip);
     }
     refreshWidthChips();
-    widthRange.addEventListener('input', () => setWidth(Number(widthRange.value), 120));
+    widthRange.addEventListener('input', () => setWidth(Number(widthRange.value), 80));
+    widthRange.addEventListener('change', flushSettings);
     const widthSec = makeSection(S.secWidth || 'Conversation Width', widthVal, widthPresets, widthRange);
 
-    // 7. Copy Command Template
+    // 7. Prompts Panel Width (右側提問欄寬度)
+    const curOutlineW = Math.min(640, Math.max(160, Math.round(Number(cfg.outlineWidth) || 264)));
+    const outlineVal = el('span', 'sp-val', `${curOutlineW} px`);
+    const outlineRange = document.createElement('input');
+    Object.assign(outlineRange, {
+      type: 'range',
+      min: '160',
+      max: '640',
+      step: '8',
+      value: String(curOutlineW),
+      className: 'sp-range',
+    });
+    outlineRange.setAttribute('aria-label', S.secOutlineWidth || 'Prompts Panel Width');
+    const outlinePresets = el('div', 'sp-chips');
+    const oDefs = [
+      [200, wLabels.narrow || 'Narrow'],
+      [264, wLabels.medium || 'Default'],
+      [360, wLabels.wide || 'Wide'],
+      [480, '480 px'],
+    ];
+    const refreshOutlineChips = () => {
+      outlinePresets.querySelectorAll('button').forEach((b) => {
+        b.classList.toggle('active', Number(b.dataset.ow) === cfg.outlineWidth);
+      });
+    };
+    const setOutlineWidth = (ow, debounce = 0) => {
+      const clamped = Math.min(640, Math.max(160, Math.round(ow)));
+      cfg.outlineWidth = clamped;
+      outlineVal.textContent = `${clamped} px`;
+      outlineRange.value = String(clamped);
+      refreshOutlineChips();
+      applyAppearance();
+      saveSetting('outlineWidth', clamped, debounce);
+    };
+    syncOutlineWidthControl = (clamped) => {
+      outlineVal.textContent = `${clamped} px`;
+      outlineRange.value = String(clamped);
+      refreshOutlineChips();
+    };
+    for (const [ow, lbl] of oDefs) {
+      const chip = button('sp-chip', `${lbl} (${ow} px)`, null, () => setOutlineWidth(ow, 0), lbl);
+      chip.dataset.ow = String(ow);
+      outlinePresets.append(chip);
+    }
+    refreshOutlineChips();
+    outlineRange.addEventListener('input', () => setOutlineWidth(Number(outlineRange.value), 80));
+    outlineRange.addEventListener('change', flushSettings);
+    const outlineWidthSec = makeSection(S.secOutlineWidth || 'Prompts Panel Width', outlineVal, outlinePresets, outlineRange);
+
+    // 8. Copy Command Template
     const cmdInput = document.createElement('input');
     Object.assign(cmdInput, {
       type: 'text',
@@ -579,8 +671,10 @@
     cmdInput.addEventListener('input', () => {
       cfg.copyCommandTemplate = cmdInput.value;
       updateCmdPreview();
-      saveSetting('copyCommandTemplate', cmdInput.value, 250);
+      saveSetting('copyCommandTemplate', cmdInput.value, 120);
     });
+    cmdInput.addEventListener('change', flushSettings);
+    cmdInput.addEventListener('blur', flushSettings);
     const varRow = el('div', 'sp-vars', el('span', 'sp-hint', S.copyCmdHint || 'Variables:'));
     for (const v of ['{path}', '{resume-number}', '{claude}', '{branch}', '{title}']) {
       const chip = button('sp-var', v, null, () => {
@@ -592,7 +686,7 @@
         const pos = start + v.length;
         cmdInput.setSelectionRange(pos, pos);
         updateCmdPreview();
-        saveSetting('copyCommandTemplate', cmdInput.value, 150);
+        saveSetting('copyCommandTemplate', cmdInput.value, 0);
       }, v);
       varRow.append(chip);
     }
@@ -604,6 +698,7 @@
       'div',
       'sp-foot',
       button('quiet sp-reset', S.resetDefaults || 'Reset to Defaults', null, () => {
+        flushSettings();
         Object.assign(cfg, {
           copyCommandTemplate: 'cd {path} && claude --resume {resume-number}',
           fontSize: 14,
@@ -611,15 +706,20 @@
           colorTheme: 'vscode',
           layoutStyle: 'editorial',
           contentWidth: 920,
+          outlineWidth: 264,
         });
         applyAppearance();
         renderSettingsPanel();
         updateCmdPreview();
-        saveSetting('reset', true);
+        saveSetting('reset', true, 0);
       }, S.resetDefaults || 'Reset to Defaults'),
     );
 
-    settingsPanel.replaceChildren(topBar, el('div', 'sp-body', langSec, themeSec, layoutSec, fontSec, familySec, widthSec, cmdSec), footer);
+    settingsPanel.replaceChildren(
+      topBar,
+      el('div', 'sp-body', langSec, themeSec, layoutSec, fontSec, familySec, widthSec, outlineWidthSec, cmdSec),
+      footer,
+    );
   }
 
   // ---- 標頭與提問導覽 ----
@@ -676,6 +776,7 @@
     settingsBtn.setAttribute('aria-haspopup', 'dialog');
     settingsBtn.setAttribute('aria-expanded', String(settingsOpen));
 
+    // 上方導覽列移除複製（copyTo）與移動（moveTo），保留繼續對話、複製執行指令、改名、匯出、刪除與設定
     header.replaceChildren(
       el('div', 'ident', title, el('div', 'facts', where, span, ...m.info.map((i) => el('span', '', i)))),
       el(
@@ -683,7 +784,6 @@
         'actions',
         act('resume', S.resume || 'Resume', 'play', 'primary'),
         copyCmdBtn,
-        act('moveTo', S.move || 'Move', 'move'),
         act('rename', S.rename || 'Rename'),
         act('export', S.export || 'Export'),
         act('delete', S.delete || 'Delete', 'delete', 'quiet danger'),
@@ -693,6 +793,41 @@
     questions = m.questions;
     renderOutline();
     updateCmdPreview();
+  }
+
+  function makeOutlineResizer() {
+    const handle = el('div', 'outline-resizer');
+    handle.title = S.resizePromptsAria || 'Drag to resize prompts panel';
+    handle.setAttribute('role', 'separator');
+    handle.setAttribute('aria-orientation', 'vertical');
+    handle.setAttribute('aria-label', S.resizePromptsAria || 'Drag to resize prompts panel');
+    let startX = 0;
+    let startW = 0;
+    handle.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      startX = e.clientX;
+      startW = outline.getBoundingClientRect().width || Number(cfg.outlineWidth) || 264;
+      handle.classList.add('dragging');
+      handle.setPointerCapture(e.pointerId);
+    });
+    handle.addEventListener('pointermove', (e) => {
+      if (!handle.classList.contains('dragging')) return;
+      // 往左拖拉（clientX 變小）代表右側 Prompts 欄位變寬
+      const next = Math.min(640, Math.max(160, Math.round(startW + (startX - e.clientX))));
+      cfg.outlineWidth = next;
+      applyAppearance();
+      if (settingsOpen && syncOutlineWidthControl) syncOutlineWidthControl(next);
+    });
+    const finish = (e) => {
+      if (!handle.classList.contains('dragging')) return;
+      handle.classList.remove('dragging');
+      if (handle.hasPointerCapture && handle.hasPointerCapture(e.pointerId)) handle.releasePointerCapture(e.pointerId);
+      saveSetting('outlineWidth', cfg.outlineWidth, 0);
+    };
+    handle.addEventListener('pointerup', finish);
+    handle.addEventListener('pointercancel', finish);
+    return handle;
   }
 
   function renderOutline() {
@@ -712,6 +847,7 @@
       return el('li', '', b);
     });
     outline.replaceChildren(
+      makeOutlineResizer(),
       el(
         'div',
         'top',
@@ -994,6 +1130,8 @@
     requestAnimationFrame(() => { queued = false; mark(); });
   }, { passive: true });
   window.addEventListener('resize', mark);
+  window.addEventListener('pagehide', flushSettings);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) flushSettings(); });
   document.addEventListener('click', (e) => {
     if (toggle && !outline.contains(e.target) && !toggle.contains(e.target)) showOutline(false);
     if (settingsOpen && !settingsPanel.contains(e.target) && (!settingsBtn || !settingsBtn.contains(e.target))) showSettings(false);
@@ -1007,6 +1145,7 @@
 
   window.addEventListener('message', ({ data: m }) => {
     if (m.type === 'loading') {
+      flushSettings();
       terms = [];
       termsKey = '';
       highlight();
@@ -1024,7 +1163,7 @@
       loadingTitle = null;
       main.replaceChildren(el('p', 'status error', m.text));
     } else if (m.type === 'settings') {
-      if (m.settings) cfg = { ...cfg, ...m.settings };
+      mergeIncomingSettings(m.settings);
       if (m.strings) S = m.strings;
       const langChanged = cfg.language !== renderedLang || Boolean(m.days);
       applyAppearance();
@@ -1038,7 +1177,7 @@
     } else if (m.type === 'header') {
       loadingTitle = null;
       if (m.settings) {
-        cfg = { ...cfg, ...m.settings };
+        mergeIncomingSettings(m.settings);
         applyAppearance();
       }
       if (m.strings) {

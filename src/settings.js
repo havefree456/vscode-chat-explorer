@@ -25,6 +25,7 @@ const DEFAULTS = {
   colorTheme: 'vscode',
   layoutStyle: 'editorial',
   contentWidth: 920,
+  outlineWidth: 264,
 };
 
 /** Strip characters that could break out of a CSS property declaration. */
@@ -59,6 +60,7 @@ function normalizeSettings(get = () => undefined) {
     colorTheme: THEMES.includes(theme) ? theme : DEFAULTS.colorTheme,
     layoutStyle: LAYOUTS.includes(layout) ? layout : DEFAULTS.layoutStyle,
     contentWidth,
+    outlineWidth: clampInt(get('preview.outlineWidth'), 160, 640, DEFAULTS.outlineWidth),
   };
 }
 
@@ -71,6 +73,7 @@ const SETTING_KEYS = {
   colorTheme: 'preview.colorTheme',
   layoutStyle: 'preview.layoutStyle',
   contentWidth: 'preview.contentWidth',
+  outlineWidth: 'preview.outlineWidth',
 };
 
 /** Quote a path for shell execution only when it contains whitespace or shell metacharacters. */

@@ -8,10 +8,10 @@
 
 ## 安裝
 
-從 [Releases](https://github.com/havefree456/vscode-chat-explorer/releases) 下載 `chat-explorer-0.6.1.vsix`，複製到要安裝的機器上，執行：
+從 [Releases](https://github.com/havefree456/vscode-chat-explorer/releases) 下載 `chat-explorer-0.6.2.vsix`，複製到要安裝的機器上，執行：
 
 ```
-code --install-extension chat-explorer-0.6.1.vsix
+code --install-extension chat-explorer-0.6.2.vsix
 ```
 
 或在 VSCode 的擴充功能檢視選「⋯」→「從 VSIX 安裝…」。需要 VSCode 1.85 以上。已在 RHEL 8.8 相容環境（Rocky Linux 8.8）的 VSCode 1.109.5 與 Claude Code 2.1.355 上測試。
@@ -137,6 +137,7 @@ Claude Code 依工作目錄存放對話，所以 `claude --resume` 只列出目�
 | `chatExplorer.preview.colorTheme` | 預覽配色主題：`vscode`（跟隨 VSCode）、`claude-light`、`claude-dark`、`github-light`、`github-dark`、`nord`、`solarized-light`、`terminal` |
 | `chatExplorer.preview.layoutStyle` | 對話呈現版面風格：`editorial`（章節式，預設）、`bubbles`（氣泡對話）、`compact`（緊湊文件） |
 | `chatExplorer.preview.contentWidth` | 中間對話區域最大寬度（500–2400 px，預設 `920`；設為 `0` 為 100% 滿版） |
+| `chatExplorer.preview.outlineWidth` | 右側「提問（Prompts）」欄位寬度（160–640 px，預設 `264`，亦可直接拖曳邊界調整） |
 | `chatExplorer.claude.configDir` | Claude Code 的設定目錄。留空時使用 `CLAUDE_CONFIG_DIR`，否則為 `~/.claude`。從這裡開啟的終端機會使用同一個目錄 |
 | `chatExplorer.claude.command` | 啟動 Claude Code 的指令，預設 `claude`。不在 `PATH` 中時請填完整路徑 |
 

@@ -58,6 +58,7 @@
   "config.layout.bubbles": "Chat Bubbles — right-aligned user bubbles and structured assistant cards",
   "config.layout.compact": "Compact Document — dense technical log with minimal vertical spacing",
   "config.preview.contentWidth.desc": "Maximum width (in pixels, 500–2400) of the center conversation column. Set `0` for 100% full width.",
+  "config.preview.outlineWidth.desc": "Width (in pixels, 160–640) of the right-side Prompts navigation panel.",
   "config.claude.configDir.desc": "Claude Code configuration directory. When empty, uses `CLAUDE_CONFIG_DIR` or `~/.claude`.",
   "config.claude.command.desc": "Command used to launch Claude Code in the terminal. Specify a full path if not in `PATH`, or append fixed flags."
 }

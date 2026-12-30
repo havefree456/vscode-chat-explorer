@@ -38,6 +38,10 @@ class App {
     this.trashLoaded = false;
     this.scanStatus = null; // { missingDirs: string[] | null, empty: boolean }
     this.searchStatus = null; // { found: number, terms: string[], failed: number }
+    this.uiSettings = { ...context.globalState.get('uiSettings', {}) };
+    this.syncedConfig = { ...context.globalState.get('syncedConfig', {}) };
+    this.savingCount = 0;
+    this.saveChain = Promise.resolve();
 
     this.tree = new ChatTree(context.extensionUri, (nodes, folder) => this.dropped(nodes, folder));
     this.trash = new TrashTree();
@@ -64,7 +68,8 @@ class App {
       vscode.workspace.onDidChangeConfiguration((e) => {
         if (!e.affectsConfiguration('chatExplorer')) return;
         const claudeChanged = typeof e.affectsConfiguration === 'function' && e.affectsConfiguration('chatExplorer.claude');
-        this.loadSettings(claudeChanged);
+        if (!claudeChanged && this.savingCount > 0) return;
+        this.loadSettings(claudeChanged, true);
         if (claudeChanged) this.refresh();
       }),
       vscode.window.onDidCloseTerminal((tInstance) => {
@@ -75,10 +80,40 @@ class App {
     this.refresh();
   }
 
-  loadSettings(reloadProviders = false) {
+  /**
+   * 合併 VS Code settings.json 與 globalState 持久化設定：
+   * - 即使剛安裝 VSIX 尚未重新載入視窗（schema 尚未註冊）或 settings.json 唯讀導致 config.update 失敗，設定仍能保存在 globalState。
+   * - 若使用者直接手動編輯 settings.json，則自動採納新的外部設定並同步更新 globalState。
+   */
+  readEffectiveSettings(config, fromExternal = false) {
+    let dirty = false;
+    const hasInspect = typeof config.inspect === 'function';
+    for (const cfgKey of Object.values(SETTING_KEYS)) {
+      const info = hasInspect ? config.inspect(cfgKey) : null;
+      const explicit = hasInspect
+        ? (info && (info.workspaceFolderValue ?? info.workspaceValue ?? info.globalValue))
+        : config.get(cfgKey);
+      if (explicit !== undefined && (fromExternal || explicit !== this.syncedConfig[cfgKey])) {
+        this.uiSettings[cfgKey] = explicit;
+        this.syncedConfig[cfgKey] = explicit;
+        dirty = true;
+      } else if (fromExternal && explicit === undefined && this.syncedConfig[cfgKey] !== undefined) {
+        delete this.uiSettings[cfgKey];
+        delete this.syncedConfig[cfgKey];
+        dirty = true;
+      }
+    }
+    if (dirty) {
+      this.context.globalState.update('uiSettings', { ...this.uiSettings });
+      this.context.globalState.update('syncedConfig', { ...this.syncedConfig });
+    }
+    return normalizeSettings((k) => (this.uiSettings[k] !== undefined ? this.uiSettings[k] : config.get(k)));
+  }
+
+  loadSettings(reloadProviders = false, fromExternal = false) {
     const config = vscode.workspace.getConfiguration('chatExplorer');
     const prevLang = this.settings && this.settings.language;
-    this.settings = normalizeSettings((k) => config.get(k));
+    this.settings = this.readEffectiveSettings(config, fromExternal);
     setLanguage(this.settings.language);
     setContext('lang', this.settings.language);
     this.view.title = t('viewTreeTitle');
@@ -107,21 +142,92 @@ class App {
       this.updateSearchMessage();
     }
     this.preview.applySettings(this.settings, langChanged);
+    if (reloadProviders) this.syncSavedToConfig();
   }
 
-  async updateSetting(key, value) {
-    const config = vscode.workspace.getConfiguration('chatExplorer');
-    const target = vscode.ConfigurationTarget ? vscode.ConfigurationTarget.Global : true;
-    if (typeof config.update === 'function') {
-      if (key === 'reset') {
-        for (const [name, cfgKey] of Object.entries(SETTING_KEYS)) {
-          if (name !== 'language') await config.update(cfgKey, undefined, target);
-        }
-      } else if (SETTING_KEYS[key]) {
-        await config.update(SETTING_KEYS[key], value, target);
-      }
+  async syncConfigKey(config, cfgKey, value) {
+    if (typeof config.update !== 'function') return false;
+    const info = typeof config.inspect === 'function' ? config.inspect(cfgKey) : null;
+    const targets = [];
+    if (vscode.ConfigurationTarget) {
+      if (info && info.workspaceFolderValue !== undefined) targets.push(vscode.ConfigurationTarget.WorkspaceFolder);
+      if (info && info.workspaceValue !== undefined) targets.push(vscode.ConfigurationTarget.Workspace);
+      targets.push(vscode.ConfigurationTarget.Global);
+    } else {
+      targets.push(true);
     }
-    this.loadSettings(false);
+    let wrote = false;
+    for (const target of targets) {
+      try {
+        await config.update(cfgKey, value, target);
+        wrote = true;
+      } catch { /* schema 尚未於視窗註冊或設定檔唯讀時略過，由 globalState 確保保存 */ }
+    }
+    return wrote;
+  }
+
+  /** 啟動時若 globalState 有先前未寫入 settings.json 的設定，嘗試補同步至設定檔。 */
+  syncSavedToConfig() {
+    const entries = Object.entries(this.uiSettings).filter(([k, v]) => v !== undefined && this.syncedConfig[k] !== v);
+    if (!entries.length) return;
+    this.enqueueSave(async () => {
+      const config = vscode.workspace.getConfiguration('chatExplorer');
+      let changed = false;
+      for (const [cfgKey, val] of entries) {
+        if (await this.syncConfigKey(config, cfgKey, val)) {
+          this.syncedConfig[cfgKey] = val;
+          changed = true;
+        }
+      }
+      if (changed) await this.context.globalState.update('syncedConfig', { ...this.syncedConfig });
+    });
+  }
+
+  enqueueSave(task) {
+    const run = async () => {
+      this.savingCount++;
+      try {
+        await task();
+      } finally {
+        this.savingCount--;
+      }
+    };
+    this.saveChain = this.saveChain.then(run, run);
+    return this.saveChain;
+  }
+
+  updateSetting(key, value) {
+    const updates = [];
+    if (key === 'reset') {
+      for (const [name, cfgKey] of Object.entries(SETTING_KEYS)) {
+        if (name === 'language') continue;
+        delete this.uiSettings[cfgKey];
+        updates.push([cfgKey, undefined]);
+      }
+    } else if (SETTING_KEYS[key]) {
+      const cfgKey = SETTING_KEYS[key];
+      if (value === undefined) delete this.uiSettings[cfgKey];
+      else this.uiSettings[cfgKey] = value;
+      updates.push([cfgKey, value]);
+    } else {
+      return Promise.resolve();
+    }
+
+    // 立即於記憶體生效並更新介面，不等待磁碟寫入，也不因 config.update 失敗而中斷
+    this.loadSettings(false, false);
+
+    const snapshot = { ...this.uiSettings };
+    return this.enqueueSave(async () => {
+      await this.context.globalState.update('uiSettings', snapshot);
+      const config = vscode.workspace.getConfiguration('chatExplorer');
+      for (const [cfgKey, val] of updates) {
+        if (await this.syncConfigKey(config, cfgKey, val)) {
+          if (val === undefined) delete this.syncedConfig[cfgKey];
+          else this.syncedConfig[cfgKey] = val;
+        }
+      }
+      await this.context.globalState.update('syncedConfig', { ...this.syncedConfig });
+    });
   }
 
   provider(x) {
@@ -193,7 +299,7 @@ class App {
       vscode.commands.executeCommand('chatExplorer.copyResumeCommand', node);
       return;
     }
-    if (!['resume', 'moveTo', 'rename', 'export', 'delete'].includes(action)) return;
+    if (!['resume', 'rename', 'export', 'delete'].includes(action)) return;
     vscode.commands.executeCommand(`chatExplorer.${action}`, node);
   }
 

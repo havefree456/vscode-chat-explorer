@@ -101,6 +101,7 @@ test('外觀設定正規化與字型 CSS 安全過濾', () => {
     language: 'zh-Hant',
     'preview.fontSize': 99,
     'preview.contentWidth': 0,
+    'preview.outlineWidth': 900,
     'preview.colorTheme': 'claude-dark',
     'preview.layoutStyle': 'bubbles',
     'preview.fontFamily': 'Inter, sans-serif; } body { background: url(javascript:1) }',
@@ -108,6 +109,7 @@ test('外觀設定正規化與字型 CSS 安全過濾', () => {
   assert.equal(s.language, 'zh-TW');
   assert.equal(s.fontSize, 24);
   assert.equal(s.contentWidth, 0);
+  assert.equal(s.outlineWidth, 640);
   assert.equal(s.colorTheme, 'claude-dark');
   assert.equal(s.layoutStyle, 'bubbles');
   assert.ok(!/[;{}]/.test(s.fontFamily) && !/url\(/i.test(s.fontFamily));
@@ -117,12 +119,14 @@ test('外觀設定正規化與字型 CSS 安全過濾', () => {
     language: 'fr',
     'preview.fontSize': 4,
     'preview.contentWidth': 120,
+    'preview.outlineWidth': 50,
     'preview.colorTheme': 'unknown',
     'preview.layoutStyle': 'unknown',
   }[k]));
   assert.equal(fallback.language, 'en');
   assert.equal(fallback.fontSize, 11);
   assert.equal(fallback.contentWidth, 500);
+  assert.equal(fallback.outlineWidth, 160);
   assert.equal(fallback.colorTheme, 'vscode');
   assert.equal(fallback.layoutStyle, 'editorial');
 });
@@ -249,11 +253,12 @@ test('預覽與擴充套件整合：預設英文、導覽列複製執行指令�
   assert.equal(headerMsg.strings.copyCommand, 'Copy Command');
   assert.equal(headerMsg.settings.language, 'en');
 
-  // 2. 預覽上方導覽列：copyTo 已移除（不觸發選單），改由 copyCommand 複製執行指令
+  // 2. 預覽上方導覽列：copyTo 與 moveTo 已移除（不觸發選單），改由 copyCommand 複製執行指令
   log.length = 0;
   receive({ type: 'action', action: 'copyTo' });
+  receive({ type: 'action', action: 'moveTo' });
   await new Promise((r) => setTimeout(r, 15));
-  assert.equal(log.length, 0, '預覽導覽列不應再觸發 copyTo');
+  assert.equal(log.length, 0, '預覽導覽列不應再觸發 copyTo 或 moveTo');
 
   receive({ type: 'action', action: 'copyCommand' });
   await new Promise((r) => setTimeout(r, 20));
@@ -268,6 +273,7 @@ test('預覽與擴充套件整合：預設英文、導覽列複製執行指令�
   receive({ type: 'updateSetting', key: 'colorTheme', value: 'nord' });
   receive({ type: 'updateSetting', key: 'layoutStyle', value: 'compact' });
   receive({ type: 'updateSetting', key: 'contentWidth', value: 1200 });
+  receive({ type: 'updateSetting', key: 'outlineWidth', value: 360 });
   receive({ type: 'updateSetting', key: 'language', value: 'zh-TW' });
   await new Promise((r) => setTimeout(r, 30));
 
@@ -275,6 +281,7 @@ test('預覽與擴充套件整合：預設英文、導覽列複製執行指令�
   assert.equal(configStore['preview.colorTheme'], 'nord');
   assert.equal(configStore['preview.layoutStyle'], 'compact');
   assert.equal(configStore['preview.contentWidth'], 1200);
+  assert.equal(configStore['preview.outlineWidth'], 360);
   assert.equal(configStore.language, 'zh-TW');
   assert.equal(contexts['chatExplorer.lang'], 'zh-TW');
   assert.equal(treeViews['chatExplorer.tree'].title, '對話');
@@ -304,6 +311,139 @@ test('預覽與擴充套件整合：預設英文、導覽列複製執行指令�
   configStore.language = 'en';
   onConfigChange({ affectsConfiguration: (s) => s === 'chatExplorer' || s === 'chatExplorer.language' });
   assert.equal(getLanguage(), 'en');
+});
+
+test('設定持久化：即使 config.update 拋錯（如剛裝 VSIX 未重載或設定檔唯讀），設定仍能保存並在重啟後還原', async (t) => {
+  setLanguage('en');
+  const m = machine(temp(t));
+  m.chat('', 1, 'Persist check');
+
+  const prevEnv = process.env.CLAUDE_CONFIG_DIR;
+  process.env.CLAUDE_CONFIG_DIR = m.cfg;
+  const globalStoreData = {};
+  const store = (init) => ({ get: (k, d) => (k in init ? init[k] : d), update: async (k, v) => { init[k] = v; } });
+
+  let canWriteConfig = false;
+  const configValues = {};
+  const commands = new Map();
+  let webHtml = '';
+  let receive;
+  const posted = [];
+  const event = () => ({ dispose() {} });
+  class EventEmitter { constructor() { this.event = event; } fire() {} }
+
+  const api = {
+    ConfigurationTarget: { Global: 1, Workspace: 2, WorkspaceFolder: 3 },
+    TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
+    ViewColumn: { Active: 1 },
+    ProgressLocation: { Notification: 15 },
+    ThemeIcon: class {},
+    ThemeColor: class {},
+    TreeItem: class { constructor(label) { this.label = label; } },
+    DataTransferItem: class {},
+    EventEmitter,
+    MarkdownString: class { appendText() { return this; } appendMarkdown() { return this; } get value() { return ''; } },
+    Uri: { file: (f) => ({ fsPath: f }), joinPath: (b, ...p) => ({ fsPath: path.join(b.fsPath, ...p) }) },
+    env: { clipboard: { writeText: async () => {} } },
+    commands: {
+      registerCommand: (n, fn) => { commands.set(n, fn); return { dispose() {} }; },
+      executeCommand: async (n, ...a) => (n === 'markdown.api.render' ? `<p>${a[0]}</p>` : commands.has(n) ? commands.get(n)(...a) : undefined),
+    },
+    window: {
+      createTreeView: () => ({ visible: true, selection: [], reveal: async () => {}, onDidChangeVisibility: event, dispose() {} }),
+      createWebviewPanel: () => ({
+        title: '',
+        webview: {
+          cspSource: 'vscode-resource:',
+          asWebviewUri: (u) => u.fsPath,
+          postMessage: (msg) => posted.push(msg),
+          onDidReceiveMessage: (fn) => { receive = fn; },
+          set html(v) { webHtml = v; },
+          get html() { return webHtml; },
+        },
+        onDidDispose: event,
+        reveal() {},
+        dispose() {},
+      }),
+      createTerminal: () => ({ show() {}, sendText() {} }),
+      withProgress: (_, fn) => fn({ report() {} }, { onCancellationRequested: event }),
+      onDidChangeWindowState: event,
+      onDidCloseTerminal: event,
+      setStatusBarMessage() {},
+      showWarningMessage: async () => undefined,
+      showInformationMessage: async () => undefined,
+      showErrorMessage: async () => undefined,
+      showQuickPick: async () => undefined,
+      showInputBox: async () => undefined,
+      showOpenDialog: async () => undefined,
+      showSaveDialog: async () => undefined,
+    },
+    workspace: {
+      getConfiguration: () => ({
+        get: (k) => configValues[k],
+        inspect: (k) => ({ defaultValue: undefined, globalValue: configValues[k], workspaceValue: undefined, workspaceFolderValue: undefined }),
+        update: async (k, v) => {
+          if (!canWriteConfig) throw new Error(`Unable to write to User Settings because chatExplorer.${k} is not a registered configuration.`);
+          if (v === undefined) delete configValues[k];
+          else configValues[k] = v;
+        },
+      }),
+      onDidChangeConfiguration: () => ({ dispose() {} }),
+      workspaceFolders: [],
+    },
+  };
+
+  const origLoad = Module._load;
+  Module._load = (name, ...a) => (name === 'vscode' ? api : origLoad(name, ...a));
+  t.after(() => {
+    Module._load = origLoad;
+    if (prevEnv === undefined) delete process.env.CLAUDE_CONFIG_DIR;
+    else process.env.CLAUDE_CONFIG_DIR = prevEnv;
+    setLanguage('en');
+  });
+
+  const boot = async () => {
+    for (const k of Object.keys(require.cache)) if (/[\\/]src[\\/](extension|tree|preview)\.js$/.test(k)) delete require.cache[k];
+    const ext = require('../src/extension');
+    const ctx = { subscriptions: [], extensionUri: { fsPath: '/ext' }, workspaceState: store({ root: m.root }), globalState: store(globalStoreData) };
+    ext.activate(ctx);
+    await commands.get('chatExplorer.refresh')();
+    return ext;
+  };
+
+  // 第一次啟動：config.update 全部拋錯
+  const ext1 = await boot();
+  const [conv] = await m.provider.scan([m.root]);
+  await commands.get('chatExplorer.open')({ type: 'conv', conv });
+  receive({ type: 'ready' });
+  await new Promise((r) => setTimeout(r, 20));
+
+  receive({ type: 'updateSetting', key: 'colorTheme', value: 'claude-dark' });
+  receive({ type: 'updateSetting', key: 'fontSize', value: 19 });
+  receive({ type: 'updateSetting', key: 'outlineWidth', value: 400 });
+  receive({ type: 'updateSetting', key: 'language', value: 'zh-TW' });
+  await new Promise((r) => setTimeout(r, 30));
+
+  assert.equal(getLanguage(), 'zh-TW');
+  assert.equal(globalStoreData.uiSettings['preview.colorTheme'], 'claude-dark');
+  assert.equal(globalStoreData.uiSettings['preview.fontSize'], 19);
+  assert.equal(globalStoreData.uiSettings['preview.outlineWidth'], 400);
+  ext1.deactivate();
+
+  // 第二次啟動（模擬重開視窗後 schema 已註冊）：先前保存的設定應完整還原，並自動補寫入 settings.json
+  canWriteConfig = true;
+  posted.length = 0;
+  const ext2 = await boot();
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(getLanguage(), 'zh-TW');
+  assert.equal(configValues['preview.colorTheme'], 'claude-dark');
+  assert.equal(configValues['preview.fontSize'], 19);
+  assert.equal(configValues['preview.outlineWidth'], 400);
+  assert.equal(configValues.language, 'zh-TW');
+
+  await commands.get('chatExplorer.open')({ type: 'conv', conv });
+  assert.match(webHtml, /<html lang="zh-Hant" data-theme="claude-dark"/);
+  ext2.deactivate();
 });
 
 test('package.json 多語系鍵值與動態雙語指令／選單皆成對完整存在', () => {

@@ -58,6 +58,7 @@
   "config.layout.bubbles": "气泡对话",
   "config.layout.compact": "紧凑文档",
   "config.preview.contentWidth.desc": "中间对话区域的最大宽度（500–2400 px）；设为 `0` 代表 100% 满版宽度。",
+  "config.preview.outlineWidth.desc": "预览面板右侧“提问”导航栏的宽度（160–640 px）。",
   "config.claude.configDir.desc": "Claude Code 的配置目录。留空时使用环境变量 `CLAUDE_CONFIG_DIR`，未设置则为 `~/.claude`。",
   "config.claude.command.desc": "在终端启动 Claude Code 的命令。"
 }

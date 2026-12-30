@@ -2,7 +2,7 @@
   "name": "chat-explorer",
   "displayName": "%displayName%",
   "description": "%description%",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "publisher": "local",
   "license": "MIT",
   "repository": { "type": "git", "url": "https://github.com/havefree456/vscode-chat-explorer.git" },
@@ -286,7 +286,6 @@
         "chatExplorer.copyCommandTemplate": {
           "type": "string",
           "default": "cd {path} && claude --resume {resume-number}",
-          "scope": "machine-overridable",
           "markdownDescription": "%config.copyCommandTemplate.desc%"
         },
         "chatExplorer.preview.fontSize": {
@@ -334,6 +333,13 @@
           "minimum": 0,
           "maximum": 2400,
           "markdownDescription": "%config.preview.contentWidth.desc%"
+        },
+        "chatExplorer.preview.outlineWidth": {
+          "type": "integer",
+          "default": 264,
+          "minimum": 160,
+          "maximum": 640,
+          "markdownDescription": "%config.preview.outlineWidth.desc%"
         },
         "chatExplorer.claude.configDir": {
           "type": "string",
