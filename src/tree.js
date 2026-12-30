@@ -3,6 +3,7 @@
 
 const vscode = require('vscode');
 const fsp = require('fs').promises;
+const { mapLimit } = require('./fsx');
 const { SOON_DAYS, daysLeft, expiresSoon, keyOf, buildTree, childFolder, sortedFolders, sumBytes, relativeTime, dateTime, fileSize } = require('./model');
 
 const MIME = 'application/vnd.code.tree.chatexplorer.tree';
@@ -92,12 +93,16 @@ class ChatTree {
 
   async setData(root, forms, convs) {
     const { top, index } = buildTree(root, forms, convs);
-    // 標示已不存在的資料夾；上層不存在時，下層也不必再查
-    const check = async (node, parentMissing) => {
-      node.missing = parentMissing || !(await fsp.stat(node.path).then((s) => s.isDirectory(), () => false));
-      await Promise.all([...node.folders.values()].map((c) => check(c, node.missing)));
-    };
-    await check(top, false);
+    // 標示已不存在的資料夾；上層不存在時，下層也不必再查，並限制同時查詢的數量
+    let level = [[top, false]];
+    while (level.length) {
+      const next = [];
+      await mapLimit(level, 16, async ([node, parentMissing]) => {
+        node.missing = parentMissing || !(await fsp.stat(node.path).then((s) => s.isDirectory(), () => false));
+        for (const c of node.folders.values()) next.push([c, node.missing]);
+      });
+      level = next;
+    }
     this.top = top;
     this.index = index;
     this.emitter.fire();
@@ -158,9 +163,11 @@ class SearchTree {
     this.emitter = new vscode.EventEmitter();
     this.onDidChangeTreeData = this.emitter.event;
     this.nodes = [];
+    this.timer = null;
   }
 
   clear() {
+    if (this.timer) { clearTimeout(this.timer); this.timer = null; }
     this.nodes = [];
     this.emitter.fire();
   }
@@ -169,6 +176,12 @@ class SearchTree {
     const node = { type: 'conv', key: keyOf(conv), conv, folder, total };
     node.matches = matches.map((match) => ({ type: 'match', match, parent: node }));
     this.nodes.push(node);
+    // 批次合併短時間內的連續命中，避免大量對話符合時產生 O(M^2) 次重繪
+    if (!this.timer) this.timer = setTimeout(() => this.flush(), 80);
+  }
+
+  flush() {
+    if (this.timer) { clearTimeout(this.timer); this.timer = null; }
     this.nodes.sort((a, b) => b.conv.updatedAt - a.conv.updatedAt);
     this.emitter.fire();
   }
@@ -195,7 +208,10 @@ class SearchTree {
   }
 
   getChildren(node) {
-    if (!node) return this.nodes;
+    if (!node) {
+      if (this.timer) this.nodes.sort((a, b) => b.conv.updatedAt - a.conv.updatedAt);
+      return this.nodes;
+    }
     return node.type === 'conv' ? node.matches : [];
   }
 

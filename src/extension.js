@@ -33,6 +33,7 @@ class App {
     this.clipboard = null; // { cut: boolean, convs }
     this.terminals = new Map();
     this.lastRefresh = 0;
+    this.trashLoaded = false;
 
     this.tree = new ChatTree((nodes, folder) => this.dropped(nodes, folder));
     this.trash = new TrashTree();
@@ -50,7 +51,7 @@ class App {
     context.subscriptions.push(
       this.view, this.trashView, this.searchView,
       this.view.onDidChangeVisibility(auto),
-      this.trashView.onDidChangeVisibility(() => this.refreshTrash()),
+      this.trashView.onDidChangeVisibility(() => { if (this.trashView.visible) this.refreshTrash(); }),
       vscode.window.onDidChangeWindowState((s) => { if (s.focused) auto(); }),
       vscode.workspace.onDidChangeConfiguration((e) => {
         if (e.affectsConfiguration('chatExplorer')) { this.loadProviders(); this.refresh(); }
@@ -64,6 +65,7 @@ class App {
   loadProviders() {
     const config = vscode.workspace.getConfiguration('chatExplorer');
     this.providers = new Map(createProviders((k) => config.get(k)).map((p) => [p.id, p]));
+    this.trashLoaded = false;
   }
 
   provider(x) {
@@ -173,20 +175,25 @@ class App {
   }
 
   async scan() {
-    await this.refreshTrash();
+    const trashJob = this.trashView.visible || !this.trashLoaded ? this.refreshTrash() : null;
     const root = this.root;
-    if (!root) return this.tree.clear();
+    if (!root) {
+      this.tree.clear();
+      await trashJob;
+      return;
+    }
     const forms = await this.rootForms();
     const available = [];
     for (const p of this.providers.values()) if (await p.available()) available.push(p);
     const convs = (await Promise.all(available.map((p) => p.scan(forms)))).flat();
-    if (root !== this.root) return; // 掃描期間換了根目錄，下一輪會重掃
+    if (root !== this.root) { await trashJob; return; } // 掃描期間換了根目錄，下一輪會重掃
     await this.tree.setData(root, forms, convs);
     this.results.sync(this.tree.index);
     this.view.description = root;
     this.view.message = !available.length
       ? `找不到對話資料夾：${[...this.providers.values()].map((p) => p.projects).join('、')}。如果 Claude Code 使用其他設定目錄，請在設定 chatExplorer.claude.configDir 中指定。`
       : convs.length ? undefined : '這個根目錄底下沒有對話。';
+    await trashJob;
     this.measure().catch(() => {}); // 只影響顯示的容量，失敗時沿用對話檔本身的大小
   }
 
@@ -209,6 +216,7 @@ class App {
     const entries = lists.flat().sort((a, b) => b.deletedAt - a.deletedAt);
     this.trash.setData(entries);
     this.trashView.description = entries.length ? `${entries.length} 個 · ${fileSize(entries.reduce((a, e) => a + e.bytes, 0))}` : '';
+    this.trashLoaded = true;
   }
 
   // ---- 選擇資料夾 ----------------------------------------------------------
@@ -409,14 +417,24 @@ class App {
     const nodes = [...this.tree.index.values()].sort((a, b) => b.conv.updatedAt - a.conv.updatedAt);
     let done = 0;
     let failed = 0;
+    let lastMsg = 0;
     await vscode.window.withProgress({ location: { viewId: 'chatExplorer.search' } }, () => mapLimit(nodes, 4, async (n) => {
       if (abort.signal.aborted) return;
-      const hit = await this.provider(n.conv).search(n.conv, terms).catch(() => { failed++; return null; });
+      const hit = await this.provider(n.conv).search(n.conv, terms, { signal: abort.signal }).catch((e) => {
+        if (!abort.signal.aborted && e.name !== 'AbortError') failed++;
+        return null;
+      });
       if (abort.signal.aborted) return;
       if (hit) this.results.add(n.conv, n.parent.path, hit);
-      this.searchView.message = `正在搜尋… ${++done}/${nodes.length}`;
+      done++;
+      const now = Date.now();
+      if (now - lastMsg >= 80 || done === nodes.length) {
+        lastMsg = now;
+        this.searchView.message = `正在搜尋… ${done}/${nodes.length}`;
+      }
     }));
     if (abort.signal.aborted) return;
+    this.results.flush();
     const found = this.results.nodes.length;
     this.searchView.message = [
       found ? `${found} 個對話符合` : `找不到包含「${terms.join('」與「')}」的對話`,
@@ -489,6 +507,7 @@ class App {
     const done = await this.runEach(convs, '刪除', (p, c, force) => p.trash(c, { force }));
     if (!done.length) return;
     for (const { conv } of done) this.preview.close(conv);
+    this.trashLoaded = false;
     await this.refresh();
     vscode.window.showInformationMessage(`已將${describe(done.map((d) => d.conv))}移到垃圾桶`, '復原').then((a) => {
       if (a) return this.restore(done.map((d) => d.result));
@@ -498,6 +517,7 @@ class App {
   async restore(entries) {
     if (!entries.length) return;
     const done = await this.runEach(entries, '還原', (p, e) => p.restore(e));
+    this.trashLoaded = false;
     await this.refresh();
     if (done.length) vscode.window.showInformationMessage(`已還原${describe(done.map((d) => d.conv))}`);
   }

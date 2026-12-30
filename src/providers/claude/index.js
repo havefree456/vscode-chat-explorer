@@ -31,6 +31,7 @@ class ClaudeProvider {
     this.scanner = new Scanner(this.dir);
     this.managedDir = options.managedDir;
     this.sizes = new Map();
+    this.todoIndex = null;
     this.trashBin = new Trash(path.join(this.dir, 'chat-explorer-trash'));
   }
 
@@ -39,6 +40,7 @@ class ClaudeProvider {
   }
 
   async scan(roots) {
+    this.todoIndex = null;
     const [rows, live, keep] = await Promise.all([this.scanner.scan(roots), loadLive(this.dir), this.retention()]);
     return rows.map((r) => {
       const c = this.sizes.get(r.file);
@@ -47,11 +49,27 @@ class ClaudeProvider {
     });
   }
 
+  /** 建立 todos/ 底下依 session id（前 36 字元）分組的檔案索引，避免逐筆對話重複 readdir。 */
+  todoMap() {
+    if (!this.todoIndex) {
+      const todos = path.join(this.dir, 'todos');
+      this.todoIndex = fsp.readdir(todos).catch(() => []).then((names) => {
+        const map = new Map();
+        for (const n of names) {
+          const key = n.slice(0, 36);
+          if (!map.has(key)) map.set(key, []);
+          map.get(key).push(path.join(todos, n));
+        }
+        return map;
+      });
+    }
+    return this.todoIndex;
+  }
+
   /** 依對話編號存放、與所在資料夾無關的附屬資料（不一定都存在）。 */
   async sharedPaths(id) {
-    const todos = path.join(this.dir, 'todos');
-    const names = (await fsp.readdir(todos).catch(() => [])).filter((n) => n.startsWith(id));
-    return [...['file-history', 'tasks', 'session-env'].map((d) => path.join(this.dir, d, id)), ...names.map((n) => path.join(todos, n))];
+    const names = (await this.todoMap()).get(id) || [];
+    return [...['file-history', 'tasks', 'session-env'].map((d) => path.join(this.dir, d, id)), ...names];
   }
 
   /** 對話占用的所有檔案與資料夾（不一定都存在）。 */
@@ -81,9 +99,12 @@ class ClaudeProvider {
   }
 
   /** 搜尋對話內容，回傳 { total, matches }，不符合時為 null。 */
-  async search(conv, terms) {
-    if (!terms.length || !(await mayContain(conv.file, terms))) return null;
-    return searchEntries((await readTranscript(conv.file, { limit: Infinity })).entries, terms);
+  async search(conv, terms, { signal } = {}) {
+    if (!terms.length) return null;
+    const hit = await mayContain(conv.file, terms, { signal, keepRows: conv.size <= 8 * 1024 * 1024 });
+    if (!hit) return null;
+    const source = Array.isArray(hit) ? hit : conv.file;
+    return searchEntries((await readTranscript(source, { limit: Infinity, signal })).entries, terms);
   }
 
   /** 自動清除的保留期限，見 retention.js。 */
@@ -253,6 +274,8 @@ class ClaudeProvider {
     } finally {
       await fsp.rm(tmp, { recursive: true, force: true });
     }
+    this.scanner.cache.delete(conv.file);
+    this.sizes.delete(conv.file);
     return { ...conv, folder: dest.cwd, cwd: dest.cwd };
   }
 
@@ -307,6 +330,7 @@ class ClaudeProvider {
   /** 移到垃圾桶。 */
   async trash(conv, { force = false } = {}) {
     await this.assertIdle(conv, force);
+    this.todoIndex = null;
     const { id, title, folder, updatedAt } = conv;
     // 還有其他相同編號的對話時，依編號存放的檢查點與任務是共用的，要留下
     const paths = await this.hasTwin(conv) ? [conv.file, conv.file.slice(0, -6)] : await this.pathsOf(conv);
@@ -319,6 +343,7 @@ class ClaudeProvider {
 
   async restore(entry) {
     await this.trashBin.restore(entry);
+    this.todoIndex = null;
     const paths = entry.items.map((i) => i.from);
     await this.keepAlive(paths.filter((p) => p.endsWith('.jsonl')), paths.filter((p) => !p.endsWith('.jsonl')));
   }

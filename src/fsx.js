@@ -56,9 +56,9 @@ async function mapLimit(items, limit, fn) {
  * 逐行讀取，只以 \n 斷行，產生 { buf, terminated }。
  * 不能用 readline：它會把 U+2028／U+2029 也當成換行，而 JSON 字串中可能直接含有這些字元。
  */
-async function* readLines(file) {
+async function* readLines(file, { signal } = {}) {
   let pending = [];
-  for await (const chunk of fs.createReadStream(file, { highWaterMark: 1 << 20 })) {
+  for await (const chunk of fs.createReadStream(file, { highWaterMark: 1 << 20, signal })) {
     let start = 0;
     let nl;
     while ((nl = chunk.indexOf(10, start)) !== -1) {

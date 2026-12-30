@@ -12,7 +12,7 @@ const zlib = require('zlib');
 const crypto = require('crypto');
 const { isUtf8 } = require('buffer');
 const { pipeline } = require('stream/promises');
-const { exists, isDir, realPath, rewriteLines, placeFile, randomId } = require('../../fsx');
+const { exists, isDir, realPath, readLines, rewriteLines, placeFile, randomId } = require('../../fsx');
 const { readTar } = require('../../tar');
 const { UUID, MAX_NAME, encode } = require('./paths');
 const { loadLive } = require('./live');
@@ -75,14 +75,30 @@ function normalizeMaps(pairs) {
  *   paths：絕對路徑前綴    names：projects/ 底下的專案資料夾名稱
  */
 function pathRewriter(paths, names) {
-  const rules = [
-    // 前面不能接路徑字元（但允許 JSON 跳脫的 \n、\t 等），後面不能接路徑名稱字元
-    ...paths.map(([from, to]) => [from, to, `(?:(?<![A-Za-z0-9_.\\-])|(?<=\\\\[nrtbf]))${escapeRe(from)}(?![A-Za-z0-9_.\\-])`]),
-    ...names.filter(([from, to]) => from !== to).map(([from, to]) => [from, to, `(?<=projects[\\\\/]{1,8})${escapeRe(from)}(?![A-Za-z0-9\\-])`]),
-  ].sort((a, b) => b[0].length - a[0].length);
-  if (!rules.length) return null;
-  const re = new RegExp(rules.map(([, , p]) => `(${p})`).join('|'), 'g');
-  return (s) => s.replace(re, (...m) => rules[m.slice(1, rules.length + 1).findIndex((g) => g !== undefined)][1]);
+  const pairs = names.filter(([from, to]) => from !== to).sort((a, b) => b[0].length - a[0].length);
+  const nameMap = new Map(pairs);
+  // 前面不能接路徑字元（但允許 JSON 跳脫的 \n、\t 等），後面不能接路徑名稱字元
+  const parts = paths.map(([from, to]) => [to, `(?:(?<![A-Za-z0-9_.\\-])|(?<=\\\\[nrtbf]))${escapeRe(from)}(?![A-Za-z0-9_.\\-])`]);
+  // projects/ 底下的專案名稱合併成單一分支並以 Map 查表，避免上百個變動長度 lookbehind 分支逐字元回溯
+  const special = pairs.filter(([from]) => /[^A-Za-z0-9-]/.test(from));
+  const nameAlts = [
+    ...(special.length ? [special.map(([f]) => escapeRe(f)).join('|')] : []),
+    ...(pairs.length > special.length ? ['[A-Za-z0-9-]+'] : []),
+  ];
+  const nameIdx = nameAlts.length ? parts.push([null, `(?<=projects[\\\\/]{1,8})(?:${nameAlts.join('|')})(?![A-Za-z0-9\\-])`]) - 1 : -1;
+  if (!parts.length) return null;
+  const needles = [...paths.map(([from]) => from), ...(nameIdx !== -1 ? ['projects'] : [])];
+  const bufNeedles = needles.map((n) => Buffer.from(n, 'utf8'));
+  const re = new RegExp(parts.map(([, p]) => `(${p})`).join('|'), 'g');
+  const fn = (s) => {
+    if (!needles.some((n) => s.includes(n))) return s;
+    return s.replace(re, (match, ...args) => {
+      const idx = args.slice(0, parts.length).findIndex((g) => g !== undefined);
+      return idx === nameIdx ? (nameMap.get(match) ?? match) : parts[idx][0];
+    });
+  };
+  fn.mayMatch = (buf) => bufNeedles.some((n) => buf.includes(n));
+  return fn;
 }
 
 /** 依對應表換算路徑；不在任何一項底下時回傳 null。 */
@@ -132,10 +148,10 @@ class Package {
 
   async extract(file, onProgress, signal) {
     const { size: total } = await fsp.stat(file);
-    const input = fs.createReadStream(file);
+    const input = fs.createReadStream(file, { highWaterMark: 1 << 20 });
     const found = new Map();
     let n = 0;
-    await pipeline(input, zlib.createGunzip(), async (source) => {
+    await pipeline(input, zlib.createGunzip({ chunkSize: 1 << 20 }), async (source) => {
       for await (const { name, size, body } of readTar(source)) {
         if (!name.startsWith(`${TOP}/`)) continue;
         const rel = name.slice(TOP.length + 1);
@@ -307,7 +323,7 @@ class Package {
     const context = {
       sub: pathRewriter(normalizeMaps(maps), [...this.names]),
       cwds,
-      hints: cwds.flatMap(([f]) => ['cwd', 'relocatedCwd'].map((k) => `"${k}":${JSON.stringify(f).slice(0, -1)}`)),
+      hints: cwds.flatMap(([f]) => ['cwd', 'relocatedCwd'].map((k) => Buffer.from(`"${k}":${JSON.stringify(f).slice(0, -1)}`, 'utf8'))),
     };
     this.contexts.set(origin, context);
     return context;
@@ -352,9 +368,12 @@ class Package {
   }
 
   line(buf, { sub, cwds, hints }) {
+    const hitSub = sub && (!sub.mayMatch || sub.mayMatch(buf));
+    const hitHint = hints.some((h) => buf.includes(h));
+    if (!hitSub && !hitHint) return buf;
     const before = buf.toString('utf8');
-    let after = sub ? sub(before) : before;
-    if (hints.some((h) => before.includes(h))) {
+    let after = hitSub ? sub(before) : before;
+    if (hitHint) {
       try {
         const old = JSON.parse(before);
         const o = JSON.parse(after);
@@ -491,10 +510,23 @@ class Package {
   async historyLines(ids) {
     const entry = this.found.get('history.jsonl');
     if (!entry || !entry.size) return [];
-    const seen = new Set((await fsp.readFile(path.join(this.provider.dir, 'history.jsonl'), 'utf8').catch(() => '')).split('\n'));
+    const seen = new Set();
+    try {
+      for await (const { buf } of readLines(path.join(this.provider.dir, 'history.jsonl'))) {
+        if (buf.length) seen.add(buf.toString('utf8'));
+      }
+    } catch (e) {
+      if (e.code !== 'ENOENT') throw e;
+    }
+    if (!this.archiveHistory) {
+      this.archiveHistory = [];
+      for await (const { buf } of readLines(entry.raw)) {
+        if (buf.length) this.archiveHistory.push(buf.toString('utf8'));
+      }
+    }
     const { sub, cwds } = this.base;
     const add = [];
-    for (const line of (await fsp.readFile(entry.raw, 'utf8')).split('\n')) {
+    for (const line of this.archiveHistory) {
       let old;
       let o;
       let text = sub ? sub(line) : line;

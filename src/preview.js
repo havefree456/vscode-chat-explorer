@@ -3,6 +3,7 @@
 
 const vscode = require('vscode');
 const crypto = require('crypto');
+const { mapLimit } = require('./fsx');
 const { dateTime, fileSize, keyOf } = require('./model');
 const { escapeTags } = require('./markdown');
 
@@ -100,20 +101,27 @@ class Preview {
     });
   }
 
-  /** 往前載入較早的內容，預設一頁。依序執行，連續觸發時不會重複載入同一段。 */
+  /** 往前載入較早的內容，預設一頁；指定 target 時分頁載入到該位置，避免一次轉譯整份長對話。 */
   more(load = this.load, target) {
-    const run = () => this.loadEarlier(load, target);
+    const run = async () => {
+      if (target === undefined) return this.loadEarlier(load);
+      while (load === this.load && this.entries && this.start > target) {
+        const prev = this.start;
+        await this.loadEarlier(load);
+        if (this.start === prev) break;
+      }
+    };
     this.pending = this.pending.then(run, run);
     return this.pending;
   }
 
-  async loadEarlier(load, target = Infinity) {
+  async loadEarlier(load) {
     if (load !== this.load || !this.entries) return;
     const first = this.start === this.entries.length;
-    if (!first && (this.start === 0 || (target !== Infinity && target >= this.start))) return;
-    const from = Math.min(target, Math.max(0, this.start - PAGE));
+    if (!first && this.start === 0) return;
+    const from = Math.max(0, this.start - PAGE);
     const slice = this.entries.slice(from, this.start);
-    const items = await Promise.all(slice.map(async (entry, i) => {
+    const items = await mapLimit(slice, 16, async (entry, i) => {
       const e = { ...entry, index: from + i };
       const time = e.ts ? dateTime(e.ts) : '';
       // 使用者輸入的內容照原樣顯示（保留換行與符號）；只有系統產生的長文用 Markdown
@@ -124,7 +132,7 @@ class Preview {
         return p.type === 'text' ? { ...p, html: await renderMarkdown(p.text) } : p;
       }));
       return { ...e, time, parts };
-    }));
+    });
     if (load !== this.load) return;
     this.start = from;
     this.post({ type: 'entries', items, first, remaining: from });

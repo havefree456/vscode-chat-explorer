@@ -45,23 +45,31 @@ function snippet(text, at, lower) {
  */
 function searchEntries(entries, terms) {
   const lower = terms.map((t) => t.toLowerCase());
+  if (!lower.length) return null;
   const seen = new Set();
   const all = [];
   const any = [];
+  let allTotal = 0;
+  let anyTotal = 0;
   for (const s of segments(entries)) {
     const text = s.text.toLowerCase();
     const at = lower.map((t) => text.indexOf(t));
     const hits = at.filter((i) => i !== -1);
     if (!hits.length) continue;
     at.forEach((i, k) => { if (i !== -1) seen.add(k); });
-    const list = hits.length === lower.length ? all : any;
-    list.push({ ...s, at: Math.min(...hits) });
+    const first = Math.min(...hits);
+    if (hits.length === lower.length) {
+      allTotal++;
+      if (all.length < MAX_MATCHES) all.push({ index: s.index, part: s.part, ts: s.ts, label: s.label, ...snippet(s.text, first, lower) });
+    } else {
+      anyTotal++;
+      if (!allTotal && any.length < MAX_MATCHES) any.push({ index: s.index, part: s.part, ts: s.ts, label: s.label, ...snippet(s.text, first, lower) });
+    }
   }
-  if (!lower.length || seen.size < lower.length) return null;
-  const list = all.length ? all : any;
+  if (seen.size < lower.length) return null;
   return {
-    total: list.length,
-    matches: list.slice(0, MAX_MATCHES).map(({ index, part, ts, label, text, at }) => ({ index, part, ts, label, ...snippet(text, at, lower) })),
+    total: allTotal || anyTotal,
+    matches: allTotal ? all : any,
   };
 }
 

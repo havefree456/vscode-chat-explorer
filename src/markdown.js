@@ -10,22 +10,50 @@ function fence(text, lang = '') {
   return `${f}${lang}\n${text}\n${f}`;
 }
 
-// 圍欄程式碼區塊與行內程式碼
-const CODE = /(?:^|\n)[ \t>*+-]*(`{3,}|~{3,})[^\n]*(?:\n[\s\S]*?(?:\n[ \t>]*\1[^\n]*|$)|$)|(`+)(?!`)[\s\S]*?[^`]\2(?!`)/g;
+const HAS_TAG = /<(?=[a-zA-Z/!?])(?!(?:https?|mailto):|br\s*\/?>)/;
+const TAG_LIKE = /<(?=[a-zA-Z/!?])(?!(?:https?|mailto):|br\s*\/?>)/g;
+const FENCE = /(?:^|\n)[ \t>*+-]*(`{3,}|~{3,})[^\n]*(?:\n[\s\S]*?(?:\n[ \t>]*\1[^\n]*|$)|$)/g;
+
+/** 在不含圍欄程式碼區塊的段落內，以線性查表略過行內程式碼並跳脫標籤。 */
+function escapeInline(seg) {
+  if (!HAS_TAG.test(seg)) return seg;
+  const plain = (s) => s.replace(TAG_LIKE, '&lt;');
+  const byLen = new Map();
+  for (const m of seg.matchAll(/`+/g)) {
+    const len = m[0].length;
+    if (!byLen.has(len)) byLen.set(len, { pos: [], ptr: 0 });
+    byLen.get(len).pos.push(m.index);
+  }
+  if (!byLen.size) return plain(seg);
+  const re = /`+/g;
+  let out = '';
+  let last = 0;
+  let m;
+  while ((m = re.exec(seg))) {
+    const len = m[0].length;
+    const entry = byLen.get(len);
+    while (entry.ptr < entry.pos.length && entry.pos[entry.ptr] <= m.index) entry.ptr++;
+    if (entry.ptr >= entry.pos.length) continue;
+    const end = entry.pos[entry.ptr++] + len;
+    out += plain(seg.slice(last, m.index)) + seg.slice(m.index, end);
+    last = re.lastIndex = end;
+  }
+  return out + plain(seg.slice(last));
+}
 
 /**
  * 讓程式碼以外的 <標籤> 顯示成文字。Markdown 會把它們當成 HTML，畫面上就看不到，
  * 例如「把 <signal> 接到 <port>」。保留自動連結與表格常用的 <br>。
  */
 function escapeTags(text) {
-  const plain = (s) => s.replace(/<(?=[a-zA-Z/!?])(?!(?:https?|mailto):|br\s*\/?>)/g, '&lt;');
+  if (!text.includes('<') || !HAS_TAG.test(text)) return text;
   let out = '';
   let last = 0;
-  for (const m of text.matchAll(CODE)) {
-    out += plain(text.slice(last, m.index)) + m[0];
+  for (const m of text.matchAll(FENCE)) {
+    out += escapeInline(text.slice(last, m.index)) + m[0];
     last = m.index + m[0].length;
   }
-  return out + plain(text.slice(last));
+  return out + escapeInline(text.slice(last));
 }
 
 const USER_HEADING = { prompt: '使用者', command: '指令', output: '指令輸出', notice: '系統通知', summary: '壓縮摘要' };

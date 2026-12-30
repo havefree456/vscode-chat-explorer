@@ -19,10 +19,11 @@ function resolveClaudeDir(configured) {
 const encode = (folder) => folder.replace(/[^a-zA-Z0-9]/g, '-');
 
 const foldName = (s) => (WIN ? s.toLowerCase() : s);
+const trimSep = (p) => p.replace(/[\\/]+$/, '');
 
 /** 這個工作目錄是否對應到這個專案資料夾名稱（含過長被截斷的情況）。 */
 function matchesName(folder, name) {
-  const e = foldName(encode(folder));
+  const e = foldName(encode(trimSep(folder) || folder));
   const n = foldName(name);
   return e === n || (e.length > MAX_NAME && n.startsWith(e.slice(0, MAX_NAME) + '-'));
 }
@@ -31,18 +32,19 @@ function matchesName(folder, name) {
 function mayBeUnder(root, name) {
   // 舊版 Claude Code 會保留底線、句點等字元，無法用名稱排除
   if (!/^[A-Za-z0-9-]+$/.test(name)) return true;
-  const e = foldName(encode(root)).replace(/-+$/, '');
+  const e = foldName(encode(trimSep(root)));
   const n = foldName(name);
   if (e.length > MAX_NAME) return n.startsWith(e.slice(0, MAX_NAME));
-  return n === e || n.startsWith(e + '-');
+  return n === (e || '-') || n.startsWith(e + '-');
 }
 
 /** 沒有任何對話記錄到相符的路徑時，從 root 往下找出編碼後等於 name 的實際資料夾。 */
 async function findOnDisk(root, name) {
   if (matchesName(root, name)) return root;
   const target = foldName(name);
-  const base = foldName(encode(root)).replace(/-+$/, '');
-  if (!target.startsWith(base + '-')) return null;
+  const base = foldName(encode(trimSep(root)));
+  const prefix = base.length >= MAX_NAME ? base.slice(0, MAX_NAME) + '-' : base + '-';
+  if (!target.startsWith(prefix)) return null;
   let entries;
   try { entries = await fsp.readdir(root, { withFileTypes: true }); } catch { return null; }
   for (const e of entries) {

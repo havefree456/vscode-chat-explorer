@@ -4,11 +4,12 @@
 
 const fsp = require('fs').promises;
 const path = require('path');
-const { exists, moveEntry, diskSize, randomId } = require('./fsx');
+const { exists, moveEntry, mapLimit, diskSize, randomId } = require('./fsx');
 
 class Trash {
   constructor(dir) {
     this.dir = dir;
+    this.cache = new Map();
   }
 
   /** 把 paths（絕對路徑，不存在的會略過）移進垃圾桶；中途失敗會全部搬回原位。 */
@@ -39,14 +40,19 @@ class Trash {
   async list() {
     let names;
     try { names = await fsp.readdir(this.dir); } catch { return []; }
-    const out = [];
-    for (const n of names) {
+    const live = new Set(names);
+    for (const k of this.cache.keys()) if (!live.has(k)) this.cache.delete(k);
+    const out = await mapLimit(names, 8, async (n) => {
+      if (this.cache.has(n)) return this.cache.get(n);
       try {
         const e = JSON.parse(await fsp.readFile(path.join(this.dir, n, 'manifest.json'), 'utf8'));
-        if (e.id === n && Array.isArray(e.items)) out.push({ ...e, bytes: await diskSize(path.join(this.dir, n, 'data')) });
-      } catch { /* 不是垃圾桶項目 */ }
-    }
-    return out.sort((a, b) => b.deletedAt - a.deletedAt);
+        if (e.id !== n || !Array.isArray(e.items)) return null;
+        const item = { ...e, bytes: await diskSize(path.join(this.dir, n, 'data')) };
+        this.cache.set(n, item);
+        return item;
+      } catch { return null; /* 不是垃圾桶項目 */ }
+    });
+    return out.filter(Boolean).sort((a, b) => b.deletedAt - a.deletedAt);
   }
 
   async restore(entry) {
@@ -68,12 +74,14 @@ class Trash {
       for (const it of done.reverse()) await moveEntry(it.from, path.join(data, it.data));
       throw e;
     }
+    this.cache.delete(entry.id);
     await fsp.rm(path.join(this.dir, entry.id), { recursive: true, force: true });
   }
 
   /** 永久刪除。 */
   async purge(entry) {
     if (!/^\d+-[0-9a-f]+$/.test(entry.id)) throw new Error('垃圾桶項目編號不正確。');
+    this.cache.delete(entry.id);
     await fsp.rm(path.join(this.dir, entry.id), { recursive: true, force: true });
   }
 }

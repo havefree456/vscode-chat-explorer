@@ -12,7 +12,7 @@ const path = require('path');
 const zlib = require('zlib');
 const crypto = require('crypto');
 const { pipeline } = require('stream/promises');
-const { relUnder, isDir, rewriteLines, randomId } = require('../../fsx');
+const { relUnder, isDir, mapLimit, readLines, rewriteLines, randomId } = require('../../fsx');
 const { UUID, MAX_NAME, encode, matchesName, mayBeUnder, findOnDisk } = require('./paths');
 const { makeRewriter, copyTree } = require('./transfer');
 const tar = require('../../tar');
@@ -97,11 +97,11 @@ async function keepLayout({ scanner }, forms, convs, partial) {
       return partial ? selected.has(id) : !outside.has(id);
     });
     const own = new Set();
+    const sizes = await mapLimit(files, 16, (rel) => fsp.stat(path.join(pdir, rel)).then((s) => s.size, () => 0));
     let bytes = 0;
-    for (const rel of files) {
-      const full = path.join(pdir, rel);
-      entries.push([`projects/${name}/${rel}`, full]);
-      bytes += (await fsp.stat(full).catch(() => ({ size: 0 }))).size;
+    for (const [i, rel] of files.entries()) {
+      entries.push([`projects/${name}/${rel}`, path.join(pdir, rel)]);
+      bytes += sizes[i];
       const id = rel.split('/')[0].replace(/\.jsonl$/, '');
       if (UUID.test(id)) own.add(id);
     }
@@ -235,14 +235,19 @@ async function pack(provider, forms, dest, { keepFolders = false, only, onProgre
     for (const m of text.matchAll(PASTE)) pastes.add(m[1]);
   };
   const history = [];
-  const historyText = await fsp.readFile(path.join(dir, 'history.jsonl'), 'utf8').catch(() => '');
-  for (const line of historyText.split('\n')) {
-    let o;
-    try { o = JSON.parse(line); } catch { continue; }
-    if (!o || typeof o.project !== 'string' || !forms.some((f) => relUnder(f, o.project) !== null)) continue;
-    if (only && !ids.has(o.sessionId)) continue;
-    collect(line);
-    history.push(keepFolders || o.project === projects[0].path ? line : JSON.stringify({ ...o, project: projects[0].path }));
+  try {
+    for await (const { buf } of readLines(path.join(dir, 'history.jsonl'), { signal })) {
+      if (!buf.length) continue;
+      const line = buf.toString('utf8');
+      let o;
+      try { o = JSON.parse(line); } catch { continue; }
+      if (!o || typeof o.project !== 'string' || !forms.some((f) => relUnder(f, o.project) !== null)) continue;
+      if (only && !ids.has(o.sessionId)) continue;
+      collect(line);
+      history.push(keepFolders || o.project === projects[0].path ? line : JSON.stringify({ ...o, project: projects[0].path }));
+    }
+  } catch (e) {
+    if (e.code !== 'ENOENT') throw e;
   }
 
   // ---- 寫出 ----
@@ -355,7 +360,7 @@ async function pack(provider, forms, dest, { keepFolders = false, only, onProgre
   const out = path.join(tmp, 'archive');
   await fsp.mkdir(tmp, { mode: 0o700 });
   try {
-    await pipeline(archive, zlib.createGzip({ level: 6 }), fs.createWriteStream(out, { flags: 'wx', mode: 0o600 }), { signal });
+    await pipeline(archive, zlib.createGzip({ level: 6, chunkSize: 1 << 20 }), fs.createWriteStream(out, { flags: 'wx', mode: 0o600 }), { signal });
     await fsp.rename(out, dest);
   } finally {
     await fsp.rm(tmp, { recursive: true, force: true });

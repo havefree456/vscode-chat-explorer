@@ -70,8 +70,8 @@ async function readMeta(file, st) {
     if (pos < st.size) {
       // 最後幾行可能很長，找不到時間就往前多讀一些
       for (let span = CHUNK; ; span *= 4) {
-        const from = Math.max(resume, st.size - span);
-        const buf = Buffer.alloc(st.size - from);
+        const from = Math.max(resume, st.size - Math.min(span, MAX_HEAD));
+        const buf = Buffer.allocUnsafe(st.size - from);
         const { bytesRead } = await fh.read(buf, 0, buf.length, from);
         const lines = buf.toString('utf8', 0, bytesRead).split('\n');
         if (from > resume) lines.shift();
@@ -104,8 +104,8 @@ class Scanner {
   async meta(file) {
     const st = await fsp.stat(file);
     const c = this.cache.get(file);
-    if (c && c.size === st.size && c.mtimeMs === st.mtimeMs) return c;
-    const entry = { size: st.size, mtimeMs: st.mtimeMs, meta: await readMeta(file, st) };
+    if (c && c.size === st.size && c.mtimeMs === st.mtimeMs && c.ctimeMs === st.ctimeMs && c.ino === st.ino) return c;
+    const entry = { size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, ino: st.ino, meta: await readMeta(file, st) };
     this.cache.set(file, entry);
     return entry;
   }
